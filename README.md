@@ -88,6 +88,9 @@ anything. The original spec is
   why a cursor cannot. Lower means faster alerts and more API calls (~19 per
   full pass at present volume); raising it above a few hours means approvals
   sit unreported for that long.
+- `SLACK_WEBHOOK_NEWSLETTER`, `RESEND_API_KEY`, `NEWSLETTER_RESEND_SEGMENT_ID`,
+  `NEWSLETTER_SEND_ALLOWLIST` — the newsletter reminder and send. See
+  [`docs/SLACK-ROLLOUT.md`](docs/SLACK-ROLLOUT.md).
 - `SLACK_ALERTS_ENABLED` — master kill switch for all Slack output. Only the
   exact string `true` enables posting; unset, empty, or any other value (e.g.
   `false`, `1`) disables it. **Do not set this until you have applied and

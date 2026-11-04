@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { claim, claimMany, isClaimed } from "../dedupe";
+import { claim, claimMany, isClaimed, release } from "../dedupe";
 
 // Minimal stub of the one chain dedupe uses:
 //   supabase.from(table).upsert(rows, opts).select("entity_id")
@@ -10,6 +10,29 @@ function stubSupabase(returned: Array<{ entity_id: string }>, error: unknown = n
   const from = vi.fn().mockReturnValue({ upsert });
   return { client: { from } as unknown as SupabaseClient, from, upsert, select };
 }
+
+describe("release", () => {
+  function stubDelete(error: unknown = null) {
+    const second = vi.fn().mockResolvedValue({ error });
+    const first = vi.fn().mockReturnValue({ eq: second });
+    const del = vi.fn().mockReturnValue({ eq: first });
+    const from = vi.fn().mockReturnValue({ delete: del });
+    return { client: { from } as unknown as SupabaseClient, from, first, second };
+  }
+
+  it("deletes only the row for that kind and id", async () => {
+    const { client, from, first, second } = stubDelete();
+    await release(client, "newsletter_send", "2026-12-01");
+    expect(from).toHaveBeenCalledWith("notifications_sent");
+    expect(first).toHaveBeenCalledWith("kind", "newsletter_send");
+    expect(second).toHaveBeenCalledWith("entity_id", "2026-12-01");
+  });
+
+  it("throws on a database error", async () => {
+    const { client } = stubDelete({ message: "boom" });
+    await expect(release(client, "newsletter_send", "2026-12-01")).rejects.toThrow(/release failed/);
+  });
+});
 
 describe("claimMany", () => {
   it("returns only the ids Postgres actually inserted", async () => {

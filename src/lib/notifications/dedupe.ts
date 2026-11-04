@@ -18,7 +18,9 @@ export type NotificationKind =
   | "declined_monthly"
   | "fieldy_daily"
   | "fieldy_checklist"
-  | "analytics_monthly";
+  | "analytics_monthly"
+  | "newsletter_reminder"
+  | "newsletter_send";
 
 // Batch, not per-row: the targeted paid-invoice poll can return up to 50
 // invoices in a single run (page_size=50); claiming them one at a time would
@@ -63,6 +65,24 @@ export async function claimMany(
   }
 
   return ((data ?? []) as Array<{ entity_id: string }>).map((r) => r.entity_id);
+}
+
+// Gives a claim back after a failure known to have delivered nothing. Throws on a
+// database error, leaving the claim in place: stuck beats sending twice.
+export async function release(
+  supabase: SupabaseClient,
+  kind: NotificationKind,
+  entityId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from("notifications_sent")
+    .delete()
+    .eq("kind", kind)
+    .eq("entity_id", entityId);
+
+  if (error) {
+    throw new Error(`[dedupe] release failed for kind=${kind}: ${error.message}`);
+  }
 }
 
 export async function claim(

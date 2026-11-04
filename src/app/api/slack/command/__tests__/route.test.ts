@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHmac } from "node:crypto";
 
-const { renderCommandMock, postMock, waitUntilMock } = vi.hoisted(() => ({
+const { renderCommandMock, prepareSendMock, postMock, waitUntilMock } = vi.hoisted(() => ({
   renderCommandMock: vi.fn(),
+  prepareSendMock: vi.fn(),
   postMock: vi.fn(),
   // The real waitUntil defers work past the response. Running it inline lets
   // the tests assert on what the deferred work did.
@@ -13,6 +14,7 @@ vi.mock("@/lib/slack/commands", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/slack/commands")>()),
   renderCommand: renderCommandMock,
 }));
+vi.mock("@/lib/newsletter/send", () => ({ prepareNewsletterSend: prepareSendMock }));
 vi.mock("@/lib/slack/respond", () => ({ postToResponseUrl: postMock }));
 vi.mock("@vercel/functions", () => ({ waitUntil: waitUntilMock }));
 
@@ -62,6 +64,34 @@ describe("POST /api/slack/command", () => {
   afterEach(() => {
     delete process.env.SLACK_SIGNING_SECRET;
     delete process.env.SLACK_COMMANDS_ENABLED;
+  });
+
+  describe("newsletter send", () => {
+    it("passes who asked, and returns the Confirm buttons privately", async () => {
+      const blocks = [{ type: "actions" }];
+      prepareSendMock.mockResolvedValue({ text: "Send it?", blocks });
+
+      const res = await POST(slackRequest("newsletter send"));
+
+      expect(res.status).toBe(200);
+      expect(prepareSendMock).toHaveBeenCalledWith("U123", expect.any(Date));
+      await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith(RESPONSE_URL, { text: "Send it?", blocks }));
+      expect(renderCommandMock).not.toHaveBeenCalled();
+    });
+
+    it("posts a refusal as plain text, with no buttons", async () => {
+      prepareSendMock.mockResolvedValue({ text: "Not on the list." });
+
+      await POST(slackRequest("newsletter send"));
+
+      await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith(RESPONSE_URL, "Not on the list."));
+    });
+
+    it("needs a valid signature like every other command", async () => {
+      const res = await POST(slackRequest("newsletter send", { secret: "not-the-secret" }));
+      expect(res.status).toBe(401);
+      expect(prepareSendMock).not.toHaveBeenCalled();
+    });
   });
 
   describe("auth", () => {

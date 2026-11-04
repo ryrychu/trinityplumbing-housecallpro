@@ -35,6 +35,18 @@ describe("parseCommand", () => {
     expect(parseCommand("   ")).toEqual({ kind: "help" });
   });
 
+  it("parses the two newsletter commands as separate kinds", () => {
+    expect(parseCommand("newsletter remind")).toEqual({ kind: "newsletterRemind" });
+    expect(parseCommand("Newsletter  SEND")).toEqual({ kind: "newsletterSend" });
+  });
+
+  it.each(["newsletter", "newsletter sends", "send", "newsletter send now"])(
+    "does not treat %j as a newsletter command",
+    (text) => {
+      expect(parseCommand(text)).toEqual({ kind: "help" });
+    }
+  );
+
   it("parses an explicit help request", () => {
     expect(parseCommand("help")).toEqual({ kind: "help" });
   });

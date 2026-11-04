@@ -345,6 +345,58 @@ notification settings above are unaffected either way.
 
 ---
 
+## Newsletter — reminder and send
+
+Two separate commands:
+
+- `/trinity newsletter remind` posts the reminder to the newsletter channel. Anyone
+  in the workspace can run it. It needs `SLACK_ALERTS_ENABLED` and the webhook below.
+- `/trinity newsletter send` emails subscribers. Allowlisted people only, and only
+  after a private Confirm.
+
+The reminder also posts on its own on Nov 24, Feb 22, May 25 and Aug 25, during the
+06:00–12:00 Eastern window, for the issues on Dec 1, Mar 1, Jun 1 and Sep 1.
+`notifications_sent` keeps it to one per issue. A manual remind is not recorded, so
+it never suppresses the scheduled one.
+
+### Reminder setup
+
+1. Create the channel (suggested `#newsletter`) and add everyone.
+2. In the Slack app, **Incoming Webhooks → Add New Webhook to Workspace**, and pick
+   that channel. This is what lets the app post there, so no `/invite` is needed.
+3. `vercel env add SLACK_WEBHOOK_NEWSLETTER` and redeploy.
+4. Add `newsletter remind | newsletter send` to the `/trinity` usage hint.
+
+### Send setup
+
+1. **Slack app → Interactivity & Shortcuts → On.** Request URL:
+   `https://ops.trinity.plumbing/api/slack/interact`, the same URL the Fieldy and
+   price book checklists use (a Slack app has only one). Skip this if it is already
+   set. Confirm and Cancel don't work without it, and like `/trinity` itself they
+   do nothing unless `SLACK_COMMANDS_ENABLED` is `true`.
+2. Create a Resend segment that holds confirmed subscribers only. Fill it from the
+   `newsletter_subscribers` view on the signup site, never from
+   `newsletter_signups`, and never re-add someone Resend has marked unsubscribed.
+   **Nothing does this copy yet.**
+3. `vercel env add` for `RESEND_API_KEY`, `NEWSLETTER_RESEND_SEGMENT_ID` and
+   `NEWSLETTER_SEND_ALLOWLIST` (Slack member IDs), then redeploy.
+
+### Sending an issue
+
+1. Create the draft **through Resend's API**, because its API can only send
+   broadcasts created that way. Set `name` to the issue date (`2026-12-01`) and
+   `segment_id` to the segment above. The HTML must contain
+   `{{{RESEND_UNSUBSCRIBE_URL}}}`.
+2. Run `/trinity newsletter send`, check the subject and count, then press Confirm
+   within 15 minutes.
+
+Each issue sends once: Confirm claims `('newsletter_send', '<issue date>')` in
+`notifications_sent` before calling Resend. If Resend refuses the send, the claim is
+given back. If the result is unknown (a timeout or 5xx), the claim stays. Check
+Resend, and only if nothing went out, delete that row to allow another try.
+
+---
+
 ## Rollback
 
 Setting `SLACK_ALERTS_ENABLED` to anything other than the exact string
