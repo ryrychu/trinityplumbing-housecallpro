@@ -2,7 +2,8 @@
 // Materials: preview → apply (HCP written directly), add, undo. Services:
 // HCP's API can't change them, so they become a Slack checklist.
 // Spec: docs/superpowers/specs/2026-11-21-pricebook-edit-design.md
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+// SDK v2: ChatGPT now speaks the 2026-07-28 protocol in chats (server/discover).
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { formatMoney, searchPricebook } from "@/lib/mcp/pricebook";
 import { EditError, addMaterial, applyPreview, checkWriteAccess, createPreview, type EditDeps } from "@/lib/pricebook/edit/apply";

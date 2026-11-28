@@ -3,6 +3,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
+import { createMcpHandler, type McpServer as ModernMcpServer } from "@modelcontextprotocol/server";
 import {
   PRICEBOOK_RESOURCE,
   checkMcpToken,
@@ -21,14 +22,23 @@ export type McpLogger = (line: McpLogLine) => void;
 
 export const consoleMcpLogger: McpLogger = (line) => console.info(`[mcp] ${JSON.stringify(line)}`);
 
-export interface ServeMcpDeps {
+interface ServeDepsBase {
   verify: ClaimsVerifier;
   resource: McpResource;
-  createServer: (caller: McpCaller) => McpServer;
   /** Defaults to console.info, which Vercel's logs show. */
   log?: McpLogger;
   /** Extra fields about a signed-in caller, e.g. whether they're an editor. */
   describe?: (caller: McpCaller) => McpLogLine;
+}
+
+/** A connector on SDK v1 (protocol up to 2025-11-25). */
+export interface ServeMcpDeps extends ServeDepsBase {
+  createServer: (caller: McpCaller) => McpServer;
+}
+
+/** A connector on SDK v2: the 2026-07-28 protocol, with 2025-era clients served by its stateless fallback. */
+export interface ServeModernMcpDeps extends ServeDepsBase {
+  createServer: (caller: McpCaller) => ModernMcpServer;
 }
 
 interface RpcSummary {
@@ -95,12 +105,27 @@ function protocolMismatch(req: Request, rpc: RpcSummary): { response: Response; 
   return null;
 }
 
+/**
+ * The JSON-RPC message(s) in a reply: a JSON body, or the `data:` lines of an
+ * SSE body (SDK v2 answers 2025-era requests as a short event stream).
+ */
+export async function readRpcBody(res: Response): Promise<unknown> {
+  const type = res.headers.get("content-type") ?? "";
+  if (type.includes("application/json")) return res.clone().json();
+  if (!type.includes("text/event-stream")) return undefined;
+  const messages = (await res.clone().text())
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => JSON.parse(line.slice(5).trim()) as unknown);
+  return messages.length === 1 ? messages[0] : messages;
+}
+
 /** For tools/list: the tool names sent back. For tools/call: whether the tool reported an error. */
 async function summarizeResponse(res: Response, rpc: RpcSummary): Promise<McpLogLine> {
   if (!rpc.methods.includes("tools/list") && !rpc.methods.includes("tools/call")) return {};
-  if (!(res.headers.get("content-type") ?? "").includes("application/json")) return {};
   try {
-    const body: unknown = await res.clone().json();
+    const body: unknown = await readRpcBody(res);
+    if (body === undefined) return {};
     const replies = (Array.isArray(body) ? body : [body]) as Array<{
       result?: { tools?: Array<{ name?: unknown }>; isError?: unknown };
       error?: { code?: unknown };
@@ -116,7 +141,8 @@ async function summarizeResponse(res: Response, rpc: RpcSummary): Promise<McpLog
   }
 }
 
-export async function serveMcp(req: Request, deps: ServeMcpDeps): Promise<Response> {
+/** The token check and the request's log fields, shared by both SDK paths: a 401 Response, or the caller and log helpers. */
+async function admit(req: Request, deps: ServeDepsBase) {
   const started = Date.now();
   const log = deps.log ?? consoleMcpLogger;
   const rpc = await summarizeRequest(req);
@@ -140,8 +166,29 @@ export async function serveMcp(req: Request, deps: ServeMcpDeps): Promise<Respon
   }
   const { caller } = check;
   const who: McpLogLine = { auth: "ok", user: caller.userId, client: caller.clientId, ...(deps.describe?.(caller) ?? {}) };
+  const done = async (res: Response) => {
+    log({ ...base, ...who, status: res.status, ...(await summarizeResponse(res, rpc)), ms: Date.now() - started });
+    return res;
+  };
+  const failed = (err: unknown) => {
+    log({ ...base, ...who, status: 500, error: err instanceof Error ? err.message.slice(0, 200) : "unknown", ms: Date.now() - started });
+  };
+  return { caller, rpc, base, who, log, started, done, failed };
+}
 
-  const mismatch = protocolMismatch(req, rpc);
+const authInfoOf = (caller: McpCaller) => ({
+  token: caller.token,
+  clientId: caller.clientId,
+  scopes: [],
+  extra: { userId: caller.userId },
+});
+
+export async function serveMcp(req: Request, deps: ServeMcpDeps): Promise<Response> {
+  const gate = await admit(req, deps);
+  if (gate instanceof Response) return gate;
+  const { caller, base, who, log, started, done, failed } = gate;
+
+  const mismatch = protocolMismatch(req, gate.rpc);
   if (mismatch) {
     log({ ...base, ...who, status: mismatch.response.status, protocol: mismatch.reason, ms: Date.now() - started });
     return mismatch.response;
@@ -155,16 +202,35 @@ export async function serveMcp(req: Request, deps: ServeMcpDeps): Promise<Respon
   });
   await server.connect(transport);
   try {
-    const res = await transport.handleRequest(req, {
-      authInfo: { token: caller.token, clientId: caller.clientId, scopes: [], extra: { userId: caller.userId } },
-    });
-    log({ ...base, ...who, status: res.status, ...(await summarizeResponse(res, rpc)), ms: Date.now() - started });
-    return res;
+    return await done(await transport.handleRequest(req, { authInfo: authInfoOf(caller) }));
   } catch (err) {
-    log({ ...base, ...who, status: 500, error: err instanceof Error ? err.message.slice(0, 200) : "unknown", ms: Date.now() - started });
+    failed(err);
     throw err;
   } finally {
     await server.close();
+  }
+}
+
+/**
+ * The same token check and log line, served by SDK v2: 2026-07-28 clients
+ * (ChatGPT in a chat: server/discover, then per-request envelopes) get the
+ * modern protocol, and 2025-era clients (ChatGPT when an app is installed:
+ * initialize, tools/list) get v2's stateless legacy fallback. One fresh
+ * server per request, plain JSON replies.
+ */
+export async function serveMcpModern(req: Request, deps: ServeModernMcpDeps): Promise<Response> {
+  const gate = await admit(req, deps);
+  if (gate instanceof Response) return gate;
+  const { caller, done, failed } = gate;
+
+  const handler = createMcpHandler(() => deps.createServer(caller), { legacy: "stateless", responseMode: "json" });
+  try {
+    return await done(await handler.fetch(req, { authInfo: authInfoOf(caller) }));
+  } catch (err) {
+    failed(err);
+    throw err;
+  } finally {
+    await handler.close();
   }
 }
 
