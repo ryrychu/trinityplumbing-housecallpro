@@ -52,6 +52,49 @@ describe("serveMcp", () => {
     expect((await res.json()).result.tools.map((t: { name: string }) => t.name)).toEqual(["ping"]);
   });
 
+  describe("clients on a newer MCP spec", () => {
+    function rpcWithVersion(body: unknown, version: string) {
+      const r = rpc(body, "Bearer ok");
+      const headers = new Headers(r.headers);
+      headers.set("mcp-protocol-version", version);
+      return new Request(r.url, { method: "POST", headers, body: JSON.stringify(body) });
+    }
+
+    it("answers an unsupported version with the spec's -32022 error and the versions it speaks, so the client falls back", async () => {
+      const lines: Array<Record<string, unknown>> = [];
+      const res = await serveMcp(rpcWithVersion({ jsonrpc: "2.0", id: 7, method: "server/discover", params: {} }, "2026-07-28"), {
+        ...deps,
+        log: (l) => void lines.push(l),
+      });
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body).toMatchObject({ jsonrpc: "2.0", id: 7, error: { code: -32022, data: { requested: "2026-07-28" } } });
+      expect(body.error.data.supported).toContain("2025-11-25");
+      expect(lines[0]).toMatchObject({ status: 400, methods: ["server/discover"], protocol: "unsupported_version:2026-07-28" });
+    });
+
+    it("answers server/discover under a version it speaks with Method not found (404)", async () => {
+      const res = await serveMcp(rpcWithVersion({ jsonrpc: "2.0", id: 8, method: "server/discover", params: {} }, "2025-11-25"), deps);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ id: 8, error: { code: -32601 } });
+    });
+
+    it("still serves a supported version as before", async () => {
+      const res = await serveMcp(rpcWithVersion({ jsonrpc: "2.0", id: 9, method: "tools/list", params: {} }, "2025-11-25"), deps);
+      expect(res.status).toBe(200);
+      expect((await res.json()).result.tools).toHaveLength(1);
+    });
+
+    it("checks the token first: an unsigned newer-spec request still gets 401", async () => {
+      const r = new Request("https://ops.example.com/api/mcp/jobs", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2026-07-28" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover" }),
+      });
+      expect((await serveMcp(r, deps)).status).toBe(401);
+    });
+  });
+
   describe("logging", () => {
     function capture() {
       const lines: Array<Record<string, unknown>> = [];
