@@ -2,7 +2,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { POST, GET, DELETE } from "../route";
 import { GET as metadataGET } from "@/app/.well-known/oauth-protected-resource/api/mcp/pricebook-edit/route";
-import { serveMcp } from "@/lib/mcp/handler";
+import { readRpcBody, serveMcpModern as serveMcp } from "@/lib/mcp/handler";
+import { Client as ModernClient, StreamableHTTPClientTransport as ModernHttp } from "@modelcontextprotocol/client";
+import { Client as LegacyClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport as LegacyHttp } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { PRICEBOOK_EDIT_RESOURCE } from "@/lib/mcp/auth";
 import { createPricebookEditMcpServer } from "@/lib/mcp/pricebookEdit/server";
 import { NOT_EDITOR_TEXT } from "@/lib/pricebook/edit/deps";
@@ -59,9 +62,56 @@ describe("/api/mcp/pricebook-edit", () => {
           createPricebookEditMcpServer(editorDeps(), caller.userId),
       }
     );
-    const body = await res.json();
+    const body = (await readRpcBody(res)) as { result: { isError: boolean; content: Array<{ text: string }> } };
     expect(body.result.isError).toBe(true);
     expect(body.result.content[0].text).toBe(NOT_EDITOR_TEXT);
+  });
+
+  describe("speaks both MCP eras", () => {
+    const TOOLS = [
+      "find_items", "list_categories", "recent_changes", "check_write_access", "preview_material_changes",
+      "apply_material_changes", "add_material", "request_service_changes", "undo_change",
+    ];
+    const URL_ = "https://ops.example.com/api/mcp/pricebook-edit";
+
+    /** A fetch that sends every request straight to serveMcpModern, with a signed-in Dave, and records the log lines. */
+    function served(lines: Array<Record<string, unknown>>) {
+      return async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set("authorization", "Bearer ok");
+        return serveMcp(new Request(String(input instanceof Request ? input.url : input), { ...init, headers }), {
+          verify: async () => ({ sub: DAVE, role: "authenticated", client_id: "chatgpt" }),
+          resource: PRICEBOOK_EDIT_RESOURCE,
+          createServer: (caller) => createPricebookEditMcpServer(editorDeps(), caller.userId),
+          log: (l) => void lines.push(l),
+        });
+      };
+    }
+
+    it("a 2026-07-28 client (ChatGPT in a chat) discovers the server, lists all nine tools and calls one", async () => {
+      const lines: Array<Record<string, unknown>> = [];
+      // Pinned: the modern era only, no fallback, so this fails loudly if the server can't speak 2026-07-28.
+      const client = new ModernClient({ name: "chat", version: "1" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+      await client.connect(new ModernHttp(new URL(URL_), { fetch: served(lines) }));
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual(TOOLS);
+      const r = await client.callTool({ name: "list_categories", arguments: {} });
+      expect(r.isError).not.toBe(true);
+      await client.close();
+      expect(lines.some((l) => (l.methods as string[]).includes("tools/list") && l.status === 200)).toBe(true);
+      // The modern protocol, not a fallback: no initialize handshake at all.
+      expect(lines.flatMap((l) => l.methods as string[])).not.toContain("initialize");
+    });
+
+    it("a 2025-era client (ChatGPT installing the app) still initializes and lists all nine tools", async () => {
+      const lines: Array<Record<string, unknown>> = [];
+      const client = new LegacyClient({ name: "install", version: "1" });
+      await client.connect(new LegacyHttp(new URL(URL_), { fetch: served(lines) }));
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name)).toEqual(TOOLS);
+      await client.close();
+      expect(lines.find((l) => (l.methods as string[]).includes("tools/list"))).toMatchObject({ status: 200, listed: TOOLS });
+    });
   });
 
   it("allows only POST", async () => {

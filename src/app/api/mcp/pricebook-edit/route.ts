@@ -4,7 +4,7 @@
 // Not covered by src/middleware.ts on purpose: ChatGPT has no cookie session.
 // Every request must carry a Supabase-issued OAuth access token instead.
 import { PRICEBOOK_EDIT_RESOURCE, supabaseClaimsVerifier, type ClaimsVerifier } from "@/lib/mcp/auth";
-import { consoleMcpLogger, methodNotAllowed, serveMcp } from "@/lib/mcp/handler";
+import { consoleMcpLogger, methodNotAllowed, serveMcpModern } from "@/lib/mcp/handler";
 import { createPricebookEditMcpServer, type PricebookEditToolDeps } from "@/lib/mcp/pricebookEdit/server";
 import { listAllCategories, liveEditDeps, liveServiceDeps, parseEditors, pricebookEditEnabled, serviceConfigMissing } from "@/lib/pricebook/edit/deps";
 
@@ -26,7 +26,8 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ error: "disabled", message: "The Trinity Price Book Editor is turned off." }, { status: 503 });
   }
   verify ??= supabaseClaimsVerifier();
-  return serveMcp(req, {
+  // SDK v2: the 2026-07-28 protocol ChatGPT uses in chats, plus the 2025 fallback it uses when installing.
+  return serveMcpModern(req, {
     verify,
     resource: PRICEBOOK_EDIT_RESOURCE,
     createServer: (caller) => createPricebookEditMcpServer(liveToolDeps(), caller.userId),
