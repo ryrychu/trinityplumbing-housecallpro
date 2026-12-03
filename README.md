@@ -246,6 +246,25 @@ own.
 
 Spec for the search: `docs/superpowers/specs/2026-11-18-chatgpt-jobs-search-design.md`.
 
+**Website traffic.** `get_site_traffic` reads Google Analytics 4 for Trinity's
+marketing sites: visitors, visits, top sources and phone/booking/form/email
+clicks per site, by calendar month (the default) or Mon–Sun week (`period`,
+`periods_ago` 0–12, optional `site`). It
+needs `GA_SERVICE_ACCOUNT_JSON` and `GA_PROPERTIES`; until they're set it
+answers that analytics isn't set up yet. After deploying it, click **Refresh**
+on the plugin as above.
+
+## Website traffic report (`src/lib/analytics`)
+
+A Slack post on the 1st of each month with last month's website numbers from Google
+Analytics 4, a private `/trinity traffic preview`, and the ChatGPT tool above,
+all built from one report. Google is called with a service account (a JWT
+signed with `node:crypto`, no Google SDK); one site that fails shows as
+unavailable without stopping the rest. Env vars: `GA_SERVICE_ACCOUNT_JSON`,
+`GA_PROPERTIES`, `ANALYTICS_REPORT_ENABLED`, `SLACK_ANALYTICS_CHANNEL_ID` (see
+`.env.example`). Setup, from the Google Cloud project to switching it on, is in
+[`docs/SLACK-ROLLOUT.md`](docs/SLACK-ROLLOUT.md) under "Website traffic".
+
 ## Website chat (`/api/chat`)
 
 The chat bubble on trinity.plumbing calls `POST /api/chat`, which answers from

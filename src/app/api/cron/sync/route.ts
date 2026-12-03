@@ -10,6 +10,7 @@ import { notifyPaidInvoices, notifyApprovedEstimates } from "@/lib/notifications
 import { claim } from "@/lib/notifications/dedupe";
 import { runDeclinedMonthlyReportPass, runDeclinedReportPass } from "@/lib/declined/declined";
 import { runFieldyChecklistPasses } from "@/lib/tasks/cron";
+import { runAnalyticsMonthlyPass } from "@/lib/analytics/monthly";
 import { deleteExpiredChats } from "@/lib/chat/store";
 import {
   isDailyDigestDue,
@@ -435,6 +436,14 @@ export async function GET(req: Request) {
       await runFieldyChecklistPasses(supabase, now);
     } catch (err) {
       console.error("[cron] fieldy checklist passes failed:", err instanceof Error ? err.message : String(err));
+    }
+
+    // Last month's website traffic, the 1st to the 3rd, 9am to noon. Its own switch
+    // (ANALYTICS_REPORT_ENABLED), settings check and claim, checked inside.
+    try {
+      await runAnalyticsMonthlyPass(supabase, now);
+    } catch (err) {
+      console.error("[cron] website traffic pass failed:", err instanceof Error ? err.message : String(err));
     }
 
     // Split from the daily digest below into its own try/catch: sharing one
