@@ -647,22 +647,22 @@ already changed in HCP is reverted; use `undo_change` first if needed.
 
 ---
 
-## Website traffic — Monday post, `/trinity traffic preview` and ChatGPT
+## Website traffic — monthly post, `/trinity traffic preview` and ChatGPT
 
-Every Monday morning the bot posts last week's website numbers (Mon–Sun,
-Eastern) to a channel of its own, from Google Analytics 4: visitors and visits
-on each site with the change from the week before, the top 3 places visitors
+On the 1st of each month the bot posts last month's website numbers (calendar
+month, Eastern) to a channel of its own, from Google Analytics 4: visitors and visits
+on each site with the change from the month before, the top 3 places visitors
 came from, and the calls, booking clicks, form requests and email clicks each
 site brought in. Totals across all sites come first, then one short section
 per site, busiest first. A site Google can't read shows as one line saying why,
 and the rest still post. For example, built from the test fixtures:
 
-> **Website traffic: Nov 16–22**
+> **Website traffic: November 2026**
 > **All sites: 760 visitors** (up 4%) · 961 visits
-> 📞 Calls from the site: **13** (same as the week before)
+> 📞 Calls from the site: **13** (same as the month before)
 > 📅 Booking clicks: **4** (up 33%)
-> 📝 Form requests: **2** (none the week before)
-> ✉️ Email clicks: **1** (none the week before)
+> 📝 Form requests: **2** (none the month before)
+> ✉️ Email clicks: **1** (none the month before)
 > ———
 > **Trinity Plumbing**
 > 620 visitors (up 8%) · 790 visits
@@ -677,7 +677,7 @@ and the rest still post. For example, built from the test fixtures:
 > **Troy Water Heaters**
 > _Couldn't get this site's numbers from Google: no access. In GA4 Admin, add the service account as a Viewer on this property._
 >
-> Mon–Sun, Eastern time. Changes compare with Nov 9–15. A person who visits two sites counts once on each. 1 site couldn't be read. From Google Analytics.
+> Calendar month, Eastern time. Changes compare with October 2026. A person who visits two sites counts once on each. 1 site couldn't be read. From Google Analytics.
 
 What the words mean, against GA's own names: **visitors** are GA4 *active
 users* (what GA's home page calls Users), **visits** are *sessions*, the
@@ -688,24 +688,25 @@ counts are the sites' `phone_click`, `booking_click`, `generate_lead` (form
 requests) and `email_click` events. The all-sites total adds the sites together,
 so someone who visited two sites counts on each.
 
-**When it posts:** the first `/api/cron/sync` run on Monday between 9am and noon
-Eastern, once (`analytics_weekly` in `notifications_sent`, keyed by the reported
-week's Monday, e.g. `2026-11-16`). That's three hours later than the other
-Monday posts to give Google longer to finish processing Sunday. No new Vercel
+**When it posts:** the first `/api/cron/sync` run on the 1st between 9am and noon
+Eastern, once (`analytics_monthly` in `notifications_sent`, keyed by the reported
+month, e.g. `2026-11`). That's three hours later than the monthly declined-calls
+post, to give Google longer to finish the last day. If it can't post on the 1st,
+it tries again on the 2nd and 3rd in the same hours. No new Vercel
 cron and no migration: `notifications_sent` takes any `kind`. Each run in the
-window first checks the ledger and skips Google once the week is posted. If
+window first checks the ledger and skips Google once the month is posted. If
 Google can't be reached at all (no token, or every site fails) nothing is
 claimed or posted and the next 15-minute run tries again; if some sites fail,
 the post goes out with those sites marked. Nothing from Google is stored.
 
 **Preview any time:** `/trinity traffic preview` shows the post for the last full
-week to the person who typed it only. It works as soon as the two GA variables
-are set, before the weekly post is switched on. No post, no claim, no writes.
+month to the person who typed it only. It works as soon as the two GA variables
+are set, before the monthly post is switched on. No post, no claim, no writes.
 
 **ChatGPT:** the **Trinity Jobs** connector gains a read-only `get_site_traffic`
-tool ("how did the websites do last week?", "Albany Rooter traffic 3 weeks
-ago"). It takes `weeks_ago` (0 is the last full week, up to 12) and an optional
-`site` (any part of the name) and returns the same numbers as the post. Until
+tool ("how did the websites do last month?", "Albany Rooter traffic 3 weeks
+ago"). It takes `period` (`month`, the default, or `week`), `periods_ago` (0 is
+the last full one, up to 12) and an optional `site` (any part of the name) and returns the same numbers as the post. Until
 the GA variables are set it answers that analytics isn't set up yet. It's
 behind `MCP_JOBS_ENABLED` like the connector's other tools, and needs nothing
 else switched on.
@@ -713,7 +714,7 @@ else switched on.
 ### Go-live (Ryan)
 
 Nothing here costs money: the Google Analytics Data API is free at this volume
-(three small reports per site per week, plus whatever ChatGPT asks).
+(three small reports per site per month, plus whatever ChatGPT asks).
 
 1. **Create a Google Cloud project.** console.cloud.google.com → project picker
    → **New project**, e.g. `trinity-analytics`. Use the Google account that
@@ -736,7 +737,7 @@ Nothing here costs money: the Google Analytics Data API is free at this volume
 5. **Find each property ID.** **Admin → Property details** (or Property
    settings): the **Property ID** is a number like `123456789`. It is *not* the
    `G-XXXXXXX` Measurement ID the sites' tags use. While you're there, check
-   the **Reporting time zone** is Eastern; the weeks are counted in it.
+   the **Reporting time zone** is Eastern; the months are counted in it.
 6. **Set the Vercel variables** (Production):
    ```bash
    vercel env add GA_SERVICE_ACCOUNT_JSON     # paste the whole key file (or base64 of it)
@@ -756,23 +757,24 @@ Nothing here costs money: the Google Analytics Data API is free at this volume
    (Users there is "visitors" here). A site that says "no access" needs step 4;
    "property not found" needs its ID checked in step 5. "Website traffic isn't
    set up yet" names the variable that's missing or malformed.
-9. **Switch on the Monday post** and redeploy:
+9. **Switch on the monthly post** and redeploy:
    ```bash
-   vercel env add ANALYTICS_WEEKLY_ENABLED    # value: true (exactly this string)
+   vercel env add ANALYTICS_REPORT_ENABLED    # value: true (exactly this string)
    ```
    It also needs `SLACK_ALERTS_ENABLED=true`, like the other scheduled posts
-   (already on). The first post goes out the next Monday between 9am and noon
-   Eastern.
+   (already on). The first post goes out on the next 1st between 9am and
+   noon Eastern (or the same day, if you switch it on during those hours on the
+   1st to 3rd).
 10. **ChatGPT (workspace admin):** Plugins → **Trinity Jobs** → **Refresh**.
     ChatGPT doesn't pick up the new `get_site_traffic` tool until someone does.
-    Then ask "how did the websites do last week?" and compare with the preview.
+    Then ask "how did the websites do last month?" and compare with the preview.
 
 A site added later: give the service account Viewer on its property (step 4),
 add `Name=propertyId` to `GA_PROPERTIES`, redeploy.
 
 ### Kill switches
 
-- `ANALYTICS_WEEKLY_ENABLED` covers the Monday post only. Off, the cron makes
+- `ANALYTICS_REPORT_ENABLED` covers the monthly post only. Off, the cron makes
   no Google call and posts nothing.
 - `/trinity traffic preview` and `get_site_traffic` need only
   `GA_SERVICE_ACCOUNT_JSON` and `GA_PROPERTIES` (plus `SLACK_COMMANDS_ENABLED`
@@ -787,13 +789,13 @@ add `Name=propertyId` to `GA_PROPERTIES`, redeploy.
 | "Couldn't sign in to Google Analytics: invalid_grant" | The key was deleted in Google Cloud, or the JSON is from another account. Make a new key (step 3) |
 | A site says "no access" | The service account isn't a Viewer on that property (step 4) |
 | A site says "property not found" | Wrong number in `GA_PROPERTIES`, or a `G-` Measurement ID (step 5) |
-| No Monday post | `ANALYTICS_WEEKLY_ENABLED` not exactly `true`, `SLACK_ALERTS_ENABLED` off, `SLACK_ANALYTICS_CHANNEL_ID` unset, bot not in the channel, or Google unreachable all morning. Logs show `[analytics] weekly post skipped: <reason>` or `[cron] website traffic pass failed` |
-| Numbers a little lower than GA shows later | GA can take a day or two to finish processing; Monday's post reads Sunday early |
+| No monthly post | `ANALYTICS_REPORT_ENABLED` not exactly `true`, `SLACK_ALERTS_ENABLED` off, `SLACK_ANALYTICS_CHANNEL_ID` unset, bot not in the channel, or Google unreachable all three mornings. Logs show `[analytics] monthly post skipped: <reason>` or `[cron] website traffic pass failed` |
+| Numbers a little lower than GA shows later | GA can take a day or two to finish processing; the post on the 1st reads the last day early |
 | ChatGPT doesn't know about traffic | Click Refresh on the Trinity Jobs plugin (step 10) |
 
 ### Rollback
 
-Set `ANALYTICS_WEEKLY_ENABLED` to anything but `true` and redeploy to stop the
+Set `ANALYTICS_REPORT_ENABLED` to anything but `true` and redeploy to stop the
 post. Remove `GA_SERVICE_ACCOUNT_JSON` to stop every Google call, and disable or
 delete the key in Google Cloud to revoke access entirely. Posts already in the
 channel stay.

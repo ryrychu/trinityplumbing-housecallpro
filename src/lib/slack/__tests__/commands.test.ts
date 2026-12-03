@@ -157,6 +157,6 @@ describe("parseCommand: traffic", () => {
   });
 
   it("is listed in the help", () => {
-    expect(HELP_TEXT).toContain("`/trinity traffic preview` — last week's website traffic post, shown only to you");
+    expect(HELP_TEXT).toContain("`/trinity traffic preview` — last month's website traffic post, shown only to you");
   });
 });

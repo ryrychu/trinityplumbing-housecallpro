@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { buildTrafficReport, siteTraffic } from "../report";
 import { HEADER_MAX, MAX_BLOCKS, SECTION_TEXT_MAX, renderTrafficMessage, unavailableLine } from "../slack";
-import { WEEKS, okSite, sampleReport, siteData, sourcesReport, totalsReport } from "./fixtures";
+import { PERIODS, okSite, sampleReport, siteData, sourcesReport, totalsReport } from "./fixtures";
 
 type Block = { type: string; text?: { type: string; text: string }; elements?: { type: string; text: string }[] };
 
@@ -19,8 +19,8 @@ describe("renderTrafficMessage", () => {
   it("has a header, the all-sites totals, one section per site and a footer", () => {
     const { text, blocks } = render(sampleReport());
     expect(blocks.map((b) => b.type)).toEqual(["header", "section", "divider", "section", "section", "section", "context"]);
-    expect(blocks[0].text).toEqual({ type: "plain_text", text: "Website traffic: Nov 16–22", emoji: true });
-    expect(text).toBe("Website traffic, Nov 16–22: 760 visitors across 2 sites, 13 calls from the site.");
+    expect(blocks[0].text).toEqual({ type: "plain_text", text: "Website traffic: November 2026", emoji: true });
+    expect(text).toBe("Website traffic, November 2026: 760 visitors across 2 sites, 13 calls from the site.");
   });
 
   it("writes the totals in plain words", () => {
@@ -28,10 +28,10 @@ describe("renderTrafficMessage", () => {
     expect(blocks[1].text!.text).toBe(
       [
         "*All sites: 760 visitors* (up 4%) · 961 visits",
-        "📞 Calls from the site: *13* (same as the week before)",
+        "📞 Calls from the site: *13* (same as the month before)",
         "📅 Booking clicks: *4* (up 33%)",
-        "📝 Form requests: *2* (none the week before)",
-        "✉️ Email clicks: *1* (none the week before)",
+        "📝 Form requests: *2* (none the month before)",
+        "✉️ Email clicks: *1* (none the month before)",
       ].join("\n")
     );
   });
@@ -64,17 +64,17 @@ describe("renderTrafficMessage", () => {
   });
 
   it("says when a site had no visitors", () => {
-    const report = buildTrafficReport(WEEKS, [
+    const report = buildTrafficReport(PERIODS, [
       siteTraffic({ site: "Quiet", propertyId: "1" }, { totals: { rows: [] }, sources: { rows: [] }, events: { rows: [] } }),
     ]);
     const { blocks } = render(report);
-    expect(blocks[3].text!.text).toBe("*Quiet*\nNo visitors this week.");
+    expect(blocks[3].text!.text).toBe("*Quiet*\nNo visitors this month.");
   });
 
   it("explains the comparison and the totals in the footer", () => {
     const { blocks } = render(sampleReport());
     expect(blocks[blocks.length - 1].elements![0].text).toBe(
-      "Mon–Sun, Eastern time. Changes compare with Nov 9–15. A person who visits two sites counts once on each. 1 site couldn't be read. From Google Analytics."
+      "Calendar month, Eastern time. Changes compare with October 2026. A person who visits two sites counts once on each. 1 site couldn't be read. From Google Analytics."
     );
   });
 
@@ -82,13 +82,13 @@ describe("renderTrafficMessage", () => {
     const { blocks } = render(sampleReport(), { preview: true });
     expect(blocks[0].type).toBe("context");
     expect(blocks[0].elements![0].text).toBe(
-      "Preview, only you can see this. The real post goes to the channel on Monday morning."
+      "Preview, only you can see this. The real post goes to the channel on the morning of the 1st."
     );
     expect(blocks[1].type).toBe("header");
   });
 
   it("escapes Slack control characters in site and source names", () => {
-    const report = buildTrafficReport(WEEKS, [
+    const report = buildTrafficReport(PERIODS, [
       siteTraffic({ site: "<!channel> & Sons", propertyId: "1" }, siteData({ sources: sourcesReport([["<@U123>", 5]]) })),
     ]);
     const all = texts((render(report)).blocks).join("\n");
@@ -108,7 +108,7 @@ describe("renderTrafficMessage", () => {
         })
       )
     );
-    const { text, blocks } = render(buildTrafficReport(WEEKS, sites), { preview: true });
+    const { text, blocks } = render(buildTrafficReport(PERIODS, sites), { preview: true });
     expect(blocks.length).toBeLessThanOrEqual(MAX_BLOCKS);
     expect(blocks.filter((b) => b.type === "section")).toHaveLength(13);
     for (const b of blocks) {
@@ -124,7 +124,7 @@ describe("renderTrafficMessage", () => {
 
   it("caps the sections and sums up the rest, so even 60 sites fit in 50 blocks", () => {
     const sites = Array.from({ length: 60 }, (_, i) => okSite(`Site ${String(i + 1).padStart(2, "0")}`, 100 - i));
-    const { blocks } = render(buildTrafficReport(WEEKS, sites), { preview: true });
+    const { blocks } = render(buildTrafficReport(PERIODS, sites), { preview: true });
     expect(blocks.length).toBeLessThanOrEqual(MAX_BLOCKS);
     const last = blocks[blocks.length - 2].text!.text;
     expect(last).toMatch(/^…and \d+ more sites/);

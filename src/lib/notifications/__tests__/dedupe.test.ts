@@ -76,17 +76,17 @@ describe("isClaimed", () => {
 
   it("is true when the row exists", async () => {
     const s = stubRead([{ entity_id: "2026-11-16" }]);
-    expect(await isClaimed(s.client, "analytics_weekly", "2026-11-16")).toBe(true);
+    expect(await isClaimed(s.client, "analytics_monthly", "2026-11-16")).toBe(true);
     expect(s.from).toHaveBeenCalledWith("notifications_sent");
-    expect(s.eq1).toHaveBeenCalledWith("kind", "analytics_weekly");
+    expect(s.eq1).toHaveBeenCalledWith("kind", "analytics_monthly");
     expect(s.eq2).toHaveBeenCalledWith("entity_id", "2026-11-16");
   });
 
   it("is false when it doesn't", async () => {
-    expect(await isClaimed(stubRead([]).client, "analytics_weekly", "2026-11-16")).toBe(false);
+    expect(await isClaimed(stubRead([]).client, "analytics_monthly", "2026-11-16")).toBe(false);
   });
 
   it("throws on a database error rather than guessing", async () => {
-    await expect(isClaimed(stubRead([], { message: "db down" }).client, "analytics_weekly", "x")).rejects.toThrow(/db down/);
+    await expect(isClaimed(stubRead([], { message: "db down" }).client, "analytics_monthly", "x")).rejects.toThrow(/db down/);
   });
 });

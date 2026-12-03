@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { fetchTrafficReport, reportRequests, type GaPort } from "../fetch";
 import { GaApiError, type GaReport } from "../google";
 import { SITE_EVENTS } from "../report";
-import { WEEKS, siteData } from "./fixtures";
+import { PERIODS, siteData } from "./fixtures";
 
 const PROPERTIES = [
   { site: "Trinity Plumbing", propertyId: "111" },
@@ -28,13 +28,13 @@ function port(over: Partial<GaPort> = {}): GaPort & { runReport: ReturnType<type
 }
 
 describe("reportRequests", () => {
-  const r = reportRequests(WEEKS);
+  const r = reportRequests(PERIODS);
 
-  it("asks for visitors and visits for both weeks, named so rows can be told apart", () => {
+  it("asks for visitors and visits for both periods, named so rows can be told apart", () => {
     expect(r.totals).toEqual({
       dateRanges: [
-        { startDate: "2026-11-16", endDate: "2026-11-22", name: "this_week" },
-        { startDate: "2026-11-09", endDate: "2026-11-15", name: "last_week" },
+        { startDate: "2026-11-01", endDate: "2026-11-30", name: "current" },
+        { startDate: "2026-10-01", endDate: "2026-10-31", name: "previous" },
       ],
       metrics: [{ name: "activeUsers" }, { name: "sessions" }],
     });
@@ -42,14 +42,14 @@ describe("reportRequests", () => {
 
   it("asks for visits by channel for the report week only", () => {
     expect(r.sources).toMatchObject({
-      dateRanges: [{ startDate: "2026-11-16", endDate: "2026-11-22" }],
+      dateRanges: [{ startDate: "2026-11-01", endDate: "2026-11-30" }],
       dimensions: [{ name: "sessionDefaultChannelGroup" }],
       metrics: [{ name: "sessions" }],
       orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
     });
   });
 
-  it("asks for exactly the site events, both weeks", () => {
+  it("asks for exactly the site events, both periods", () => {
     expect(r.events).toMatchObject({
       dimensions: [{ name: "eventName" }],
       metrics: [{ name: "eventCount" }],
@@ -63,13 +63,13 @@ describe("reportRequests", () => {
 describe("fetchTrafficReport", () => {
   it("gets one token and three reports per property", async () => {
     const ga = port();
-    const report = await fetchTrafficReport(PROPERTIES, WEEKS, ga);
+    const report = await fetchTrafficReport(PROPERTIES, PERIODS, ga);
     expect(ga.token).toHaveBeenCalledTimes(1);
     expect(ga.runReport).toHaveBeenCalledTimes(9);
     expect(new Set(ga.runReport.mock.calls.map((c) => c[1]))).toEqual(new Set(["111", "222", "333"]));
     expect(ga.runReport.mock.calls.every((c) => c[0] === "ya29.test-token")).toBe(true);
     expect(report.sites.every((s) => s.status === "ok")).toBe(true);
-    expect(report.totals.visitors.thisWeek).toBe(620 * 3);
+    expect(report.totals.visitors.current).toBe(620 * 3);
   });
 
   it("marks one failing property unavailable and still reports the rest", async () => {
@@ -79,7 +79,7 @@ describe("fetchTrafficReport", () => {
         return answer(body);
       }),
     });
-    const report = await fetchTrafficReport(PROPERTIES, WEEKS, ga);
+    const report = await fetchTrafficReport(PROPERTIES, PERIODS, ga);
     expect(report.sites.map((s) => [s.site, s.status])).toEqual([
       ["Trinity Plumbing", "ok"],
       ["Troy Water Heaters", "ok"],
@@ -87,7 +87,7 @@ describe("fetchTrafficReport", () => {
     ]);
     expect(report.sites[2]).toEqual({ site: "Albany Rooter", propertyId: "222", status: "unavailable", reason: "PERMISSION_DENIED" });
     expect(report.unavailableCount).toBe(1);
-    expect(report.totals.visitors.thisWeek).toBe(620 * 2);
+    expect(report.totals.visitors.current).toBe(620 * 2);
   });
 
   it("reports an unexpected error as unknown_error, never its message", async () => {
@@ -97,7 +97,7 @@ describe("fetchTrafficReport", () => {
         throw new Error("something with private details");
       }),
     });
-    const report = await fetchTrafficReport(PROPERTIES.slice(0, 1), WEEKS, ga);
+    const report = await fetchTrafficReport(PROPERTIES.slice(0, 1), PERIODS, ga);
     expect(report.sites[0]).toMatchObject({ status: "unavailable", reason: "unknown_error" });
     expect(JSON.stringify(report)).not.toContain("private details");
     vi.restoreAllMocks();
@@ -105,7 +105,7 @@ describe("fetchTrafficReport", () => {
 
   it("throws when the token can't be had, since then no site can load", async () => {
     const ga = port({ token: vi.fn(async () => { throw new GaApiError("token", "invalid_grant"); }) });
-    await expect(fetchTrafficReport(PROPERTIES, WEEKS, ga)).rejects.toThrow(/invalid_grant/);
+    await expect(fetchTrafficReport(PROPERTIES, PERIODS, ga)).rejects.toThrow(/invalid_grant/);
     expect(ga.runReport).not.toHaveBeenCalled();
   });
 });

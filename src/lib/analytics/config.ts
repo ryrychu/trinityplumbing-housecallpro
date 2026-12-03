@@ -9,10 +9,10 @@ export type AnalyticsConfig =
   | { ok: true; properties: GaProperty[]; account: ServiceAccount }
   | { ok: false; missing: string };
 
-// Off unless exactly "true", like SLACK_ALERTS_ENABLED. Covers the Monday post
+// Off unless exactly "true", like SLACK_ALERTS_ENABLED. Covers the monthly post
 // only: the preview and the ChatGPT tool work as soon as the GA variables do.
-export function analyticsWeeklyEnabled(env: Env = process.env): boolean {
-  return env.ANALYTICS_WEEKLY_ENABLED === "true";
+export function analyticsReportEnabled(env: Env = process.env): boolean {
+  return env.ANALYTICS_REPORT_ENABLED === "true";
 }
 
 /** "Trinity Plumbing=123456789,Albany Rooter=987654321". Site names can't contain commas. */

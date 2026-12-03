@@ -27,14 +27,14 @@ import {
   lookupTraffic,
   parseTraffic,
   renderTraffic,
-  runAnalyticsWeeklyPass,
+  runAnalyticsMonthlyPass,
   type TrafficSource,
-  type WeeklyDeps,
-} from "../weekly";
+  type MonthlyDeps,
+} from "../monthly";
 import { GaApiError } from "../google";
 import type { TrafficReport } from "../report";
-import type { ReportWeeks } from "../week";
-import { MONDAY_9AM, sampleReport } from "./fixtures";
+import type { ReportPeriods } from "../period";
+import { FIRST_9AM, sampleReport } from "./fixtures";
 
 const KEY_JSON = JSON.stringify({
   client_email: "ga-reader@example.iam.gserviceaccount.com",
@@ -50,7 +50,7 @@ function source(report: () => Promise<TrafficReport> = async () => sampleReport(
 }
 
 function setEnv() {
-  vi.stubEnv("ANALYTICS_WEEKLY_ENABLED", "true");
+  vi.stubEnv("ANALYTICS_REPORT_ENABLED", "true");
   vi.stubEnv("GA_SERVICE_ACCOUNT_JSON", KEY_JSON);
   vi.stubEnv("GA_PROPERTIES", "Trinity Plumbing=100000001,Albany Rooter=100000002,Troy Water Heaters=100000003");
   vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-test-not-real");
@@ -67,38 +67,38 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("runAnalyticsWeeklyPass", () => {
+describe("runAnalyticsMonthlyPass", () => {
   beforeEach(setEnv);
 
-  function run(now = MONDAY_9AM, s = source()) {
-    const post = vi.fn<WeeklyDeps["post"]>(async () => {});
-    return { post, s, result: runAnalyticsWeeklyPass(supabase, now, { source: s.s, post }) };
+  function run(now = FIRST_9AM, s = source()) {
+    const post = vi.fn<MonthlyDeps["post"]>(async () => {});
+    return { post, s, result: runAnalyticsMonthlyPass(supabase, now, { source: s.s, post }) };
   }
 
-  it("posts last week's report to the channel on Monday morning, claimed by that week", async () => {
+  it("posts last month's report to the channel on the 1st, claimed by that month", async () => {
     const r = run();
     expect(await r.result).toBe(true);
     expect(r.s.fetch).toHaveBeenCalledTimes(1);
-    const [props, weeks] = r.s.fetch.mock.calls[0] as [unknown, ReportWeeks];
+    const [props, periods] = r.s.fetch.mock.calls[0] as [unknown, ReportPeriods];
     expect(props).toEqual([
       { site: "Trinity Plumbing", propertyId: "100000001" },
       { site: "Albany Rooter", propertyId: "100000002" },
       { site: "Troy Water Heaters", propertyId: "100000003" },
     ]);
-    expect(weeks.week.startDate).toBe("2026-11-16");
-    expect(isClaimedMock).toHaveBeenCalledWith(supabase, "analytics_weekly", "2026-11-16");
-    expect(claimMock).toHaveBeenCalledWith(supabase, "analytics_weekly", "2026-11-16");
+    expect(periods.period.startDate).toBe("2026-11-01");
+    expect(isClaimedMock).toHaveBeenCalledWith(supabase, "analytics_monthly", "2026-11");
+    expect(claimMock).toHaveBeenCalledWith(supabase, "analytics_monthly", "2026-11");
     expect(r.post).toHaveBeenCalledTimes(1);
     const message = r.post.mock.calls[0][0];
-    expect(message.text).toMatch(/^Website traffic, Nov 16–22/);
+    expect(message.text).toMatch(/^Website traffic, November 2026/);
     expect(JSON.stringify(message.blocks)).not.toContain("Preview");
   });
 
   it.each([undefined, "", "TRUE", "1"])(
-    "with ANALYTICS_WEEKLY_ENABLED=%j makes no Google call, no claim and no post",
+    "with ANALYTICS_REPORT_ENABLED=%j makes no Google call, no claim and no post",
     async (value) => {
-      if (value === undefined) vi.stubEnv("ANALYTICS_WEEKLY_ENABLED", undefined as unknown as string);
-      else vi.stubEnv("ANALYTICS_WEEKLY_ENABLED", value);
+      if (value === undefined) vi.stubEnv("ANALYTICS_REPORT_ENABLED", undefined as unknown as string);
+      else vi.stubEnv("ANALYTICS_REPORT_ENABLED", value);
       const r = run();
       expect(await r.result).toBe(false);
       expect(r.s.fetch).not.toHaveBeenCalled();
@@ -109,8 +109,8 @@ describe("runAnalyticsWeeklyPass", () => {
   );
 
   it.each([
-    ["Monday before 9", "2026-11-23T13:45:00Z"],
-    ["Monday at noon", "2026-11-23T17:00:00Z"],
+    ["the 1st before 9", "2026-12-01T13:45:00Z"],
+    ["the 1st at noon", "2026-12-01T17:00:00Z"],
     ["Tuesday morning", "2026-11-24T14:00:00Z"],
   ])("does nothing on %s", async (_label, iso) => {
     const r = run(new Date(iso));
@@ -145,7 +145,7 @@ describe("runAnalyticsWeeklyPass", () => {
     vi.stubEnv(name, "");
     const r = run();
     expect(await r.result).toBe(false);
-    expect(warn).toHaveBeenCalledWith(`[analytics] weekly post skipped: ${warning}`);
+    expect(warn).toHaveBeenCalledWith(`[analytics] monthly post skipped: ${warning}`);
     expect(r.s.fetch).not.toHaveBeenCalled();
     expect(claimMock).not.toHaveBeenCalled();
     expect(r.post).not.toHaveBeenCalled();
@@ -164,14 +164,14 @@ describe("runAnalyticsWeeklyPass", () => {
       sites: all.sites.map((s) => ({ site: s.site, propertyId: s.propertyId, status: "unavailable", reason: "http_503" })),
       unavailableCount: 3,
     };
-    const r = run(MONDAY_9AM, source(async () => broken));
+    const r = run(FIRST_9AM, source(async () => broken));
     await expect(r.result).rejects.toThrow(/no site could be read/);
     expect(claimMock).not.toHaveBeenCalled();
     expect(r.post).not.toHaveBeenCalled();
   });
 
   it("when Google refuses the token, throws before claiming", async () => {
-    const r = run(MONDAY_9AM, source(async () => { throw new GaApiError("token", "invalid_grant"); }));
+    const r = run(FIRST_9AM, source(async () => { throw new GaApiError("token", "invalid_grant"); }));
     await expect(r.result).rejects.toThrow(/invalid_grant/);
     expect(claimMock).not.toHaveBeenCalled();
   });
@@ -186,34 +186,34 @@ describe("runAnalyticsWeeklyPass", () => {
 describe("renderTraffic (the /trinity traffic preview)", () => {
   beforeEach(setEnv);
 
-  it("shows the post Monday would send, marked as a preview, without claiming or posting", async () => {
+  it("shows the post the 1st would send, marked as a preview, without claiming or posting", async () => {
     const s = source();
-    const reply = await renderTraffic({ kind: "trafficPreview" }, MONDAY_9AM, s.s);
+    const reply = await renderTraffic({ kind: "trafficPreview" }, FIRST_9AM, s.s);
     expect(typeof reply).toBe("object");
     const { text, blocks } = reply as { text: string; blocks: { type: string; elements?: { text: string }[] }[] };
-    expect(text).toMatch(/^Website traffic, Nov 16–22/);
+    expect(text).toMatch(/^Website traffic, November 2026/);
     expect(blocks[0].elements![0].text).toMatch(/^Preview, only you can see this/);
     expect(claimMock).not.toHaveBeenCalled();
     expect(isClaimedMock).not.toHaveBeenCalled();
   });
 
-  it("works before the weekly post is switched on, so it can be checked first", async () => {
-    vi.stubEnv("ANALYTICS_WEEKLY_ENABLED", "");
+  it("works before the monthly post is switched on, so it can be checked first", async () => {
+    vi.stubEnv("ANALYTICS_REPORT_ENABLED", "");
     vi.stubEnv("SLACK_ANALYTICS_CHANNEL_ID", "");
-    const reply = await renderTraffic({ kind: "trafficPreview" }, MONDAY_9AM, source().s);
+    const reply = await renderTraffic({ kind: "trafficPreview" }, FIRST_9AM, source().s);
     expect(typeof reply).toBe("object");
   });
 
-  it("mid-week previews the same last full week", async () => {
+  it("mid-month previews the same last full month", async () => {
     const s = source();
-    await renderTraffic({ kind: "trafficPreview" }, new Date("2026-11-26T17:00:00Z"), s.s);
-    expect((s.fetch.mock.calls[0][1] as ReportWeeks).week.startDate).toBe("2026-11-16");
+    await renderTraffic({ kind: "trafficPreview" }, new Date("2026-12-17T17:00:00Z"), s.s);
+    expect((s.fetch.mock.calls[0][1] as ReportPeriods).period.startDate).toBe("2026-11-01");
   });
 
   it("says analytics isn't set up yet, by variable name, without calling Google", async () => {
     vi.stubEnv("GA_PROPERTIES", "");
     const s = source();
-    expect(await renderTraffic({ kind: "trafficPreview" }, MONDAY_9AM, s.s)).toBe(
+    expect(await renderTraffic({ kind: "trafficPreview" }, FIRST_9AM, s.s)).toBe(
       "Website traffic isn't set up yet: GA_PROPERTIES is not set. See docs/SLACK-ROLLOUT.md (Website traffic)."
     );
     expect(s.fetch).not.toHaveBeenCalled();
@@ -221,13 +221,13 @@ describe("renderTraffic (the /trinity traffic preview)", () => {
 
   it("explains a Google token failure in one line", async () => {
     const s = source(async () => { throw new GaApiError("token", "invalid_grant"); });
-    expect(await renderTraffic({ kind: "trafficPreview" }, MONDAY_9AM, s.s)).toMatch(
+    expect(await renderTraffic({ kind: "trafficPreview" }, FIRST_9AM, s.s)).toMatch(
       /^Couldn't sign in to Google Analytics: invalid_grant\. /
     );
   });
 
   it("shows usage for anything else", async () => {
-    expect(await renderTraffic({ kind: "trafficUsage" }, MONDAY_9AM, source().s)).toBe(USAGE_TEXT);
+    expect(await renderTraffic({ kind: "trafficUsage" }, FIRST_9AM, source().s)).toBe(USAGE_TEXT);
   });
 });
 
@@ -248,34 +248,43 @@ describe("lookupTraffic (for ChatGPT)", () => {
   it("says analytics isn't set up when the GA variables are missing", async () => {
     vi.stubEnv("GA_SERVICE_ACCOUNT_JSON", "");
     const s = source();
-    expect(await lookupTraffic(MONDAY_9AM, { weeksAgo: 0 }, s.s)).toEqual({
+    expect(await lookupTraffic(FIRST_9AM, { unit: "month", ago: 0 }, s.s)).toEqual({
       status: "not_configured",
       missing: "GA_SERVICE_ACCOUNT_JSON is not set",
     });
     expect(s.fetch).not.toHaveBeenCalled();
   });
 
-  it("doesn't need the weekly post's switch or channel", async () => {
-    vi.stubEnv("ANALYTICS_WEEKLY_ENABLED", "");
+  it("doesn't need the monthly post's switch or channel", async () => {
+    vi.stubEnv("ANALYTICS_REPORT_ENABLED", "");
     vi.stubEnv("SLACK_ANALYTICS_CHANNEL_ID", "");
-    expect((await lookupTraffic(MONDAY_9AM, { weeksAgo: 0 }, source().s)).status).toBe("ok");
+    expect((await lookupTraffic(FIRST_9AM, { unit: "month", ago: 0 }, source().s)).status).toBe("ok");
   });
 
-  it("goes back weeksAgo weeks", async () => {
+  it("goes back `ago` months", async () => {
     const s = source();
-    await lookupTraffic(MONDAY_9AM, { weeksAgo: 2 }, s.s);
-    expect((s.fetch.mock.calls[0][1] as ReportWeeks).week.startDate).toBe("2026-11-02");
+    await lookupTraffic(FIRST_9AM, { unit: "month", ago: 2 }, s.s);
+    expect((s.fetch.mock.calls[0][1] as ReportPeriods).period).toMatchObject({ startDate: "2026-09-01", endDate: "2026-09-30" });
+  });
+
+  it("reports by Mon–Sun week when asked", async () => {
+    const s = source();
+    await lookupTraffic(FIRST_9AM, { unit: "week", ago: 1 }, s.s);
+    // Tue Dec 1: the last full week is Nov 23–29, one before that Nov 16–22.
+    const periods = s.fetch.mock.calls[0][1] as ReportPeriods;
+    expect(periods.unit).toBe("week");
+    expect(periods.period).toMatchObject({ startDate: "2026-11-16", endDate: "2026-11-22" });
   });
 
   it("fetches only the sites whose name contains the filter, ignoring case", async () => {
     const s = source();
-    await lookupTraffic(MONDAY_9AM, { weeksAgo: 0, site: "  rooter " }, s.s);
+    await lookupTraffic(FIRST_9AM, { unit: "month", ago: 0, site: "  rooter " }, s.s);
     expect(s.fetch.mock.calls[0][0]).toEqual([{ site: "Albany Rooter", propertyId: "100000002" }]);
   });
 
   it("lists the site names when the filter matches none, without calling Google", async () => {
     const s = source();
-    expect(await lookupTraffic(MONDAY_9AM, { weeksAgo: 0, site: "Schenectady" }, s.s)).toEqual({
+    expect(await lookupTraffic(FIRST_9AM, { unit: "month", ago: 0, site: "Schenectady" }, s.s)).toEqual({
       status: "no_match",
       site: "Schenectady",
       sites: ["Trinity Plumbing", "Albany Rooter", "Troy Water Heaters"],

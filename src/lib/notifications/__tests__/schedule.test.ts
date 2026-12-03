@@ -6,7 +6,7 @@ import {
   isWeeklyLookaheadDue,
   isMonthlyReportDue,
   isFieldyDailyDue,
-  isAnalyticsWeeklyDue,
+  isAnalyticsMonthlyDue,
 } from "../schedule";
 
 describe("localDateKey", () => {
@@ -134,20 +134,24 @@ describe("isFieldyDailyDue", () => {
   });
 });
 
-// Monday 9 to noon Eastern: a few hours later than the other Monday posts, so
-// Google Analytics has had longer to process Sunday.
-describe("isAnalyticsWeeklyDue", () => {
+// The 1st (retrying on the 2nd and 3rd), 9 to noon Eastern: a few hours after the monthly declined-calls
+// post, so Google Analytics has had longer to process the last day.
+describe("isAnalyticsMonthlyDue", () => {
   it.each([
-    ["2026-11-23T14:00:00Z", true], // Mon 09:00 EST
-    ["2026-11-23T13:59:00Z", false], // Mon 08:59 EST
-    ["2026-11-23T16:59:00Z", true], // Mon 11:59 EST
-    ["2026-11-23T17:00:00Z", false], // Mon 12:00 EST
-    ["2026-07-27T13:00:00Z", true], // Mon 09:00 EDT
-    ["2026-07-27T12:59:00Z", false], // Mon 08:59 EDT
-    ["2026-07-27T16:00:00Z", false], // Mon 12:00 EDT
-    ["2026-11-24T14:00:00Z", false], // Tue 09:00 EST
-    ["2026-11-22T14:00:00Z", false], // Sun 09:00 EST
+    ["2026-12-01T14:00:00Z", true], // Tue Dec 1, 09:00 EST
+    ["2026-12-01T13:59:00Z", false], // Dec 1, 08:59 EST
+    ["2026-12-01T16:59:00Z", true], // Dec 1, 11:59 EST
+    ["2026-12-01T17:00:00Z", false], // Dec 1, 12:00 EST
+    ["2026-08-01T13:00:00Z", true], // Sat Aug 1, 09:00 EDT (weekends too)
+    ["2026-08-01T12:59:00Z", false], // Aug 1, 08:59 EDT
+    ["2026-08-01T16:00:00Z", false], // Aug 1, 12:00 EDT
+    ["2026-12-02T14:00:00Z", true], // Dec 2, 09:00 EST (retry)
+    ["2026-12-03T16:59:00Z", true], // Dec 3, 11:59 EST (retry)
+    ["2026-12-03T17:00:00Z", false], // Dec 3, 12:00 EST
+    ["2026-12-04T14:00:00Z", false], // Dec 4, 09:00 EST
+    ["2026-11-30T14:00:00Z", false], // Mon Nov 30, 09:00 EST
+    ["2026-12-01T04:30:00Z", false], // Nov 30, 11:30 PM EST (already Dec 1 in UTC)
   ])("at %s is %s", (iso, due) => {
-    expect(isAnalyticsWeeklyDue(new Date(iso))).toBe(due);
+    expect(isAnalyticsMonthlyDue(new Date(iso))).toBe(due);
   });
 });

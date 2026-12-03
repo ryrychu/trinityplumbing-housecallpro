@@ -1,4 +1,4 @@
-// The weekly traffic report as a Slack message, written for Dave reading it
+// The monthly traffic report as a Slack message, written for Dave reading it
 // on his phone: the all-sites totals first, then one short section per site,
 // busiest first.
 //
@@ -8,6 +8,7 @@
 // in one line, so the block count can't grow with GA_PROPERTIES.
 import { escapeMrkdwn, type SlackBlock } from "@/lib/tasks/render";
 import type { Actions, Metric, OkSite, SiteTraffic, TrafficReport } from "./report";
+import type { PeriodUnit } from "./period";
 
 export const MAX_BLOCKS = 50;
 export const HEADER_MAX = 150;
@@ -18,7 +19,7 @@ const SOURCE_NAME_MAX = 40;
 
 export type TrafficMessage = { text: string; blocks: SlackBlock[] };
 
-const PREVIEW_NOTE = "Preview, only you can see this. The real post goes to the channel on Monday morning.";
+const PREVIEW_NOTE = "Preview, only you can see this. The real post goes to the channel on the morning of the 1st.";
 
 /** Shortened by code points, so an emoji is never split. */
 function clip(raw: string, max: number): string {
@@ -38,10 +39,10 @@ function plural(count: number, one: string, many: string): string {
   return `${n(count)} ${count === 1 ? one : many}`;
 }
 
-/** "(up 8%)", "(down 13%)", "(same as the week before)", "(none the week before)", or "" when both weeks are zero. */
-function changeNote(m: Metric): string {
-  if (m.changePct === null) return m.thisWeek > 0 ? " (none the week before)" : "";
-  if (m.changePct === 0) return " (same as the week before)";
+/** "(up 8%)", "(down 13%)", "(same as the month before)", "(none the month before)", or "" when both periods are zero. */
+function changeNote(m: Metric, unit: PeriodUnit): string {
+  if (m.changePct === null) return m.current > 0 ? ` (none the ${unit} before)` : "";
+  if (m.changePct === 0) return ` (same as the ${unit} before)`;
   return m.changePct > 0 ? ` (up ${m.changePct}%)` : ` (down ${-m.changePct}%)`;
 }
 
@@ -69,42 +70,42 @@ export function unavailableLine(code: string): string {
   return `_Couldn't get this site's numbers from Google: ${why}._`;
 }
 
-function actionLines(a: Actions): string[] {
+function actionLines(a: Actions, unit: PeriodUnit): string[] {
   return [
-    `📞 Calls from the site: *${n(a.phoneClicks.thisWeek)}*${changeNote(a.phoneClicks)}`,
-    `📅 Booking clicks: *${n(a.bookingClicks.thisWeek)}*${changeNote(a.bookingClicks)}`,
-    `📝 Form requests: *${n(a.formRequests.thisWeek)}*${changeNote(a.formRequests)}`,
-    `✉️ Email clicks: *${n(a.emailClicks.thisWeek)}*${changeNote(a.emailClicks)}`,
+    `📞 Calls from the site: *${n(a.phoneClicks.current)}*${changeNote(a.phoneClicks, unit)}`,
+    `📅 Booking clicks: *${n(a.bookingClicks.current)}*${changeNote(a.bookingClicks, unit)}`,
+    `📝 Form requests: *${n(a.formRequests.current)}*${changeNote(a.formRequests, unit)}`,
+    `✉️ Email clicks: *${n(a.emailClicks.current)}*${changeNote(a.emailClicks, unit)}`,
   ];
 }
 
 function totalsText(report: TrafficReport): string {
   const t = report.totals;
   return [
-    `*All sites: ${plural(t.visitors.thisWeek, "visitor", "visitors")}*${changeNote(t.visitors)} · ${plural(t.visits.thisWeek, "visit", "visits")}`,
-    ...actionLines(t.actions),
+    `*All sites: ${plural(t.visitors.current, "visitor", "visitors")}*${changeNote(t.visitors, report.unit)} · ${plural(t.visits.current, "visit", "visits")}`,
+    ...actionLines(t.actions, report.unit),
   ].join("\n");
 }
 
-function okSiteText(s: OkSite): string {
+function okSiteText(s: OkSite, unit: PeriodUnit): string {
   const name = `*${safe(s.site, SITE_NAME_MAX)}*`;
-  if (s.visitors.thisWeek === 0 && s.visits.thisWeek === 0) return `${name}\nNo visitors this week.`;
+  if (s.visitors.current === 0 && s.visits.current === 0) return `${name}\nNo visitors this ${unit}.`;
   const a = s.actions;
   const lines = [
     name,
-    `${plural(s.visitors.thisWeek, "visitor", "visitors")}${shortChange(s.visitors)} · ${plural(s.visits.thisWeek, "visit", "visits")}`,
+    `${plural(s.visitors.current, "visitor", "visitors")}${shortChange(s.visitors)} · ${plural(s.visits.current, "visit", "visits")}`,
   ];
   if (s.topSources.length > 0) {
     lines.push(`From: ${s.topSources.map((src) => `${safe(src.label, SOURCE_NAME_MAX)} ${n(src.visits)}`).join(" · ")}`);
   }
   lines.push(
-    `Calls from the site ${n(a.phoneClicks.thisWeek)} · Booking clicks ${n(a.bookingClicks.thisWeek)} · Form requests ${n(a.formRequests.thisWeek)} · Email clicks ${n(a.emailClicks.thisWeek)}`
+    `Calls from the site ${n(a.phoneClicks.current)} · Booking clicks ${n(a.bookingClicks.current)} · Form requests ${n(a.formRequests.current)} · Email clicks ${n(a.emailClicks.current)}`
   );
   return lines.join("\n");
 }
 
-function siteText(s: SiteTraffic): string {
-  return s.status === "ok" ? okSiteText(s) : `*${safe(s.site, SITE_NAME_MAX)}*\n${unavailableLine(s.reason)}`;
+function siteText(s: SiteTraffic, unit: PeriodUnit): string {
+  return s.status === "ok" ? okSiteText(s, unit) : `*${safe(s.site, SITE_NAME_MAX)}*\n${unavailableLine(s.reason)}`;
 }
 
 function section(text: string): SlackBlock {
@@ -117,8 +118,8 @@ function context(text: string): SlackBlock {
 
 function footer(report: TrafficReport): string {
   const parts = [
-    "Mon–Sun, Eastern time.",
-    `Changes compare with ${report.previousWeek.label}.`,
+    report.unit === "week" ? "Mon–Sun, Eastern time." : "Calendar month, Eastern time.",
+    `Changes compare with ${report.previousPeriod.label}.`,
     "A person who visits two sites counts once on each.",
   ];
   if (report.unavailableCount > 0) {
@@ -131,7 +132,7 @@ function footer(report: TrafficReport): string {
 export function renderTrafficMessage(report: TrafficReport, opts: { preview?: boolean } = {}): TrafficMessage {
   const loaded = report.siteCount - report.unavailableCount;
   const text = clip(
-    `Website traffic, ${report.week.label}: ${plural(report.totals.visitors.thisWeek, "visitor", "visitors")} across ${plural(loaded, "site", "sites")}, ${plural(report.totals.actions.phoneClicks.thisWeek, "call", "calls")} from the site.`,
+    `Website traffic, ${report.period.label}: ${plural(report.totals.visitors.current, "visitor", "visitors")} across ${plural(loaded, "site", "sites")}, ${plural(report.totals.actions.phoneClicks.current, "call", "calls")} from the site.`,
     SECTION_TEXT_MAX
   );
 
@@ -141,13 +142,13 @@ export function renderTrafficMessage(report: TrafficReport, opts: { preview?: bo
   const blocks: SlackBlock[] = [];
   if (opts.preview) blocks.push(context(PREVIEW_NOTE));
   blocks.push(
-    { type: "header", text: { type: "plain_text", text: clip(`Website traffic: ${report.week.label}`, HEADER_MAX), emoji: true } },
+    { type: "header", text: { type: "plain_text", text: clip(`Website traffic: ${report.period.label}`, HEADER_MAX), emoji: true } },
     section(totalsText(report)),
     { type: "divider" },
-    ...shown.map((s) => section(siteText(s)))
+    ...shown.map((s) => section(siteText(s, report.unit)))
   );
   if (rest.length > 0) {
-    const visitors = rest.reduce((t, s) => t + (s.status === "ok" ? s.visitors.thisWeek : 0), 0);
+    const visitors = rest.reduce((t, s) => t + (s.status === "ok" ? s.visitors.current : 0), 0);
     blocks.push(section(`…and ${n(rest.length)} more sites, with ${plural(visitors, "visitor", "visitors")} between them.`));
   }
   blocks.push(context(footer(report)));

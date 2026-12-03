@@ -3,11 +3,11 @@
 import type { GaReport } from "../google";
 import type { SiteData, SiteTraffic, TrafficReport } from "../report";
 import { buildTrafficReport, siteTraffic } from "../report";
-import { reportWeeks } from "../week";
+import { reportPeriods } from "../period";
 
-// Mon Nov 23 2026, 9:00 AM EST: reports Nov 16–22 against Nov 9–15.
-export const MONDAY_9AM = new Date("2026-11-23T14:00:00Z");
-export const WEEKS = reportWeeks(MONDAY_9AM);
+// Tue Dec 1 2026, 9:00 AM EST: reports November 2026 against October 2026.
+export const FIRST_9AM = new Date("2026-12-01T14:00:00Z");
+export const PERIODS = reportPeriods(FIRST_9AM);
 
 type Pair = { this: number; last: number };
 
@@ -16,8 +16,8 @@ export function totalsReport(users: Pair, sessions: Pair): GaReport {
     dimensionHeaders: [{ name: "dateRange" }],
     metricHeaders: [{ name: "activeUsers" }, { name: "sessions" }],
     rows: [
-      { dimensionValues: [{ value: "this_week" }], metricValues: [{ value: String(users.this) }, { value: String(sessions.this) }] },
-      { dimensionValues: [{ value: "last_week" }], metricValues: [{ value: String(users.last) }, { value: String(sessions.last) }] },
+      { dimensionValues: [{ value: "current" }], metricValues: [{ value: String(users.this) }, { value: String(sessions.this) }] },
+      { dimensionValues: [{ value: "previous" }], metricValues: [{ value: String(users.last) }, { value: String(sessions.last) }] },
     ],
   };
 }
@@ -36,7 +36,7 @@ export function eventsReport(counts: Partial<Record<string, Partial<Pair>>>): Ga
     (["this", "last"] as const)
       .filter((k) => pair?.[k] !== undefined)
       .map((k) => ({
-        dimensionValues: [{ value: event }, { value: k === "this" ? "this_week" : "last_week" }],
+        dimensionValues: [{ value: event }, { value: k === "this" ? "current" : "previous" }],
         metricValues: [{ value: String(pair![k]) }],
       }))
   );
@@ -76,7 +76,7 @@ export function okSite(site: string, users: number, over: Partial<SiteData> = {}
 
 /** The three-site report the Slack sample in the docs is built from. */
 export function sampleReport(): TrafficReport {
-  return buildTrafficReport(WEEKS, [
+  return buildTrafficReport(PERIODS, [
     siteTraffic({ site: "Albany Rooter", propertyId: "100000002" }, siteData({
       totals: totalsReport({ this: 140, last: 160 }, { this: 171, last: 190 }),
       sources: sourcesReport([["Paid Search", 90], ["Organic Search", 60], ["Direct", 21]]),

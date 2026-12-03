@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { analyticsConfig, analyticsWeeklyEnabled, parseProperties, parseServiceAccount } from "../config";
+import { analyticsConfig, analyticsReportEnabled, parseProperties, parseServiceAccount } from "../config";
 
 // Shaped like a Google key file. Not a real key: the PEM body is filler.
 const KEY_JSON = JSON.stringify({
@@ -123,7 +123,7 @@ describe("analyticsConfig", () => {
   });
 });
 
-describe("analyticsWeeklyEnabled", () => {
+describe("analyticsReportEnabled", () => {
   it.each([
     [undefined, false],
     ["", false],
@@ -131,7 +131,7 @@ describe("analyticsWeeklyEnabled", () => {
     ["1", false],
     ["yes", false],
     ["true", true],
-  ])("ANALYTICS_WEEKLY_ENABLED=%j is %s", (value, expected) => {
-    expect(analyticsWeeklyEnabled({ ANALYTICS_WEEKLY_ENABLED: value })).toBe(expected);
+  ])("ANALYTICS_REPORT_ENABLED=%j is %s", (value, expected) => {
+    expect(analyticsReportEnabled({ ANALYTICS_REPORT_ENABLED: value })).toBe(expected);
   });
 });

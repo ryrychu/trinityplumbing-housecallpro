@@ -1,4 +1,4 @@
-// The weekly traffic numbers, computed from GA4 runReport responses. Pure:
+// The traffic numbers for a month (or a week), computed from GA4 runReport responses. Pure:
 // responses in, report out, so the Slack post, the preview and the ChatGPT
 // tool all share one tested calculation and no network.
 //
@@ -7,20 +7,20 @@
 // Search") that reads as plain words once relabelled below, and they fold
 // google / bing / duckduckgo into one line. Source/medium splits the same
 // visits across many "google / organic", "gbp / referral" rows, which is more
-// detail than a weekly glance needs; ChatGPT can still be asked about it in GA.
+// detail than a monthly glance needs; ChatGPT can still be asked about it in GA.
 import type { GaReport } from "./google";
 import type { GaProperty } from "./config";
-import type { ReportWeek, ReportWeeks } from "./week";
+import type { PeriodUnit, ReportPeriod, ReportPeriods } from "./period";
 
 /** The fixed event names the sites send. page_view is GA's own and is counted as visits instead. */
 export const SITE_EVENTS = ["phone_click", "booking_click", "generate_lead", "email_click"] as const;
 type SiteEvent = (typeof SITE_EVENTS)[number];
 
-export const THIS_WEEK = "this_week";
-export const LAST_WEEK = "last_week";
+export const CURRENT = "current";
+export const PREVIOUS = "previous";
 export const TOP_SOURCES = 3;
 
-export type Metric = { thisWeek: number; lastWeek: number; changePct: number | null };
+export type Metric = { current: number; previous: number; changePct: number | null };
 
 export type Actions = {
   phoneClicks: Metric;
@@ -46,8 +46,10 @@ export type SiteTraffic =
 export type OkSite = Extract<SiteTraffic, { status: "ok" }>;
 
 export type TrafficReport = {
-  week: ReportWeek;
-  previousWeek: ReportWeek;
+  /** What period and previousPeriod are: calendar months (the Slack post) or Mon–Sun weeks. */
+  unit: PeriodUnit;
+  period: ReportPeriod;
+  previousPeriod: ReportPeriod;
   totals: { visitors: Metric; visits: Metric; actions: Actions };
   /** Busiest first by visitors; unavailable sites last. */
   sites: SiteTraffic[];
@@ -86,11 +88,11 @@ export function sourceLabel(channel: string): string {
   return CHANNEL_LABELS[channel] ?? channel;
 }
 
-/** Week-over-week, rounded half away from zero; null when last week was zero. */
-export function change(thisWeek: number, lastWeek: number): Metric {
-  if (lastWeek === 0) return { thisWeek, lastWeek, changePct: null };
-  const pct = ((thisWeek - lastWeek) / lastWeek) * 100;
-  return { thisWeek, lastWeek, changePct: Math.sign(pct) * Math.round(Math.abs(pct)) || 0 };
+/** Period over period, rounded half away from zero; null when the previous period was zero. */
+export function change(current: number, previous: number): Metric {
+  if (previous === 0) return { current, previous, changePct: null };
+  const pct = ((current - previous) / previous) * 100;
+  return { current, previous, changePct: Math.sign(pct) * Math.round(Math.abs(pct)) || 0 };
 }
 
 function num(value: string | undefined): number {
@@ -115,10 +117,10 @@ function sumWhere(report: GaReport, metric: string, match: (dims: Record<string,
     .reduce((t, r) => t + (r.metrics[metric] ?? 0), 0);
 }
 
-function weekly(report: GaReport, metric: string, extra: (dims: Record<string, string>) => boolean = () => true): Metric {
+function compared(report: GaReport, metric: string, extra: (dims: Record<string, string>) => boolean = () => true): Metric {
   return change(
-    sumWhere(report, metric, (d) => d.dateRange === THIS_WEEK && extra(d)),
-    sumWhere(report, metric, (d) => d.dateRange === LAST_WEEK && extra(d))
+    sumWhere(report, metric, (d) => d.dateRange === CURRENT && extra(d)),
+    sumWhere(report, metric, (d) => d.dateRange === PREVIOUS && extra(d))
   );
 }
 
@@ -135,15 +137,15 @@ export function siteTraffic(property: GaProperty, data: SiteData): OkSite {
   const actions = Object.fromEntries(
     (Object.keys(ACTION_EVENTS) as (keyof Actions)[]).map((k) => [
       k,
-      weekly(data.events, "eventCount", (d) => d.eventName === ACTION_EVENTS[k]),
+      compared(data.events, "eventCount", (d) => d.eventName === ACTION_EVENTS[k]),
     ])
   ) as Actions;
   return {
     site: property.site,
     propertyId: property.propertyId,
     status: "ok",
-    visitors: weekly(data.totals, "activeUsers"),
-    visits: weekly(data.totals, "sessions"),
+    visitors: compared(data.totals, "activeUsers"),
+    visits: compared(data.totals, "sessions"),
     topSources: topSources(data.sources),
     actions,
   };
@@ -151,21 +153,22 @@ export function siteTraffic(property: GaProperty, data: SiteData): OkSite {
 
 function sumMetric(sites: OkSite[], pick: (s: OkSite) => Metric): Metric {
   return change(
-    sites.reduce((t, s) => t + pick(s).thisWeek, 0),
-    sites.reduce((t, s) => t + pick(s).lastWeek, 0)
+    sites.reduce((t, s) => t + pick(s).current, 0),
+    sites.reduce((t, s) => t + pick(s).previous, 0)
   );
 }
 
-export function buildTrafficReport(weeks: ReportWeeks, sites: SiteTraffic[]): TrafficReport {
+export function buildTrafficReport(periods: ReportPeriods, sites: SiteTraffic[]): TrafficReport {
   const ok = sites.filter((s): s is OkSite => s.status === "ok");
   const unavailable = sites.filter((s) => s.status !== "ok");
-  const sorted = [...ok].sort((a, b) => b.visitors.thisWeek - a.visitors.thisWeek || a.site.localeCompare(b.site));
+  const sorted = [...ok].sort((a, b) => b.visitors.current - a.visitors.current || a.site.localeCompare(b.site));
   const actions = Object.fromEntries(
     (Object.keys(ACTION_EVENTS) as (keyof Actions)[]).map((k) => [k, sumMetric(ok, (s) => s.actions[k])])
   ) as Actions;
   return {
-    week: weeks.week,
-    previousWeek: weeks.previousWeek,
+    unit: periods.unit,
+    period: periods.period,
+    previousPeriod: periods.previousPeriod,
     totals: { visitors: sumMetric(ok, (s) => s.visitors), visits: sumMetric(ok, (s) => s.visits), actions },
     sites: [...sorted, ...unavailable],
     siteCount: sites.length,

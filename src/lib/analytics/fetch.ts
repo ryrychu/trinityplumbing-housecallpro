@@ -3,8 +3,8 @@
 // "unavailable" with Google's error code; the others still report.
 import type { GaProperty } from "./config";
 import { GaApiError, type GaReport } from "./google";
-import { LAST_WEEK, SITE_EVENTS, THIS_WEEK, buildTrafficReport, siteTraffic, type SiteTraffic, type TrafficReport } from "./report";
-import type { ReportWeeks } from "./week";
+import { PREVIOUS, SITE_EVENTS, CURRENT, buildTrafficReport, siteTraffic, type SiteTraffic, type TrafficReport } from "./report";
+import type { ReportPeriods } from "./period";
 
 export interface GaPort {
   token(): Promise<string>;
@@ -16,15 +16,15 @@ type Body = Record<string, unknown> & { dateRanges: { startDate: string; endDate
 // Ten sources is plenty to pick the top three from after relabelling.
 const SOURCE_ROWS = 10;
 
-export function reportRequests(weeks: ReportWeeks): { totals: Body; sources: Body; events: Body } {
+export function reportRequests(periods: ReportPeriods): { totals: Body; sources: Body; events: Body } {
   const both = [
-    { startDate: weeks.week.startDate, endDate: weeks.week.endDate, name: THIS_WEEK },
-    { startDate: weeks.previousWeek.startDate, endDate: weeks.previousWeek.endDate, name: LAST_WEEK },
+    { startDate: periods.period.startDate, endDate: periods.period.endDate, name: CURRENT },
+    { startDate: periods.previousPeriod.startDate, endDate: periods.previousPeriod.endDate, name: PREVIOUS },
   ];
   return {
     totals: { dateRanges: both, metrics: [{ name: "activeUsers" }, { name: "sessions" }] },
     sources: {
-      dateRanges: [{ startDate: weeks.week.startDate, endDate: weeks.week.endDate }],
+      dateRanges: [{ startDate: periods.period.startDate, endDate: periods.period.endDate }],
       dimensions: [{ name: "sessionDefaultChannelGroup" }],
       metrics: [{ name: "sessions" }],
       orderBys: [{ metric: { metricName: "sessions" }, desc: true }],
@@ -57,9 +57,9 @@ async function fetchSite(ga: GaPort, token: string, property: GaProperty, reques
 }
 
 /** Throws only when the token can't be had, since then no property can load. */
-export async function fetchTrafficReport(properties: GaProperty[], weeks: ReportWeeks, ga: GaPort): Promise<TrafficReport> {
+export async function fetchTrafficReport(properties: GaProperty[], periods: ReportPeriods, ga: GaPort): Promise<TrafficReport> {
   const token = await ga.token();
-  const requests = reportRequests(weeks);
+  const requests = reportRequests(periods);
   const sites = await Promise.all(properties.map((p) => fetchSite(ga, token, p, requests)));
-  return buildTrafficReport(weeks, sites);
+  return buildTrafficReport(periods, sites);
 }

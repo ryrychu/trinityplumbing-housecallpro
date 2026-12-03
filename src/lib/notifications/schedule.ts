@@ -68,12 +68,15 @@ export function isFieldyDailyDue(now: Date): boolean {
   return hour >= FIELDY_HOUR && hour < FIELDY_CUTOFF_HOUR;
 }
 
-// Website traffic, Monday 9 to noon Eastern: three hours after the other
-// Monday posts, so Google Analytics has had longer to process Sunday. Once a
-// week through claim("analytics_weekly", <reported Monday>).
+// Website traffic for the month just ended: 9 to noon Eastern on the 1st. Three
+// hours after the monthly declined-calls post, so Google Analytics has had
+// longer to process the last day. Dave asked for it by month (2026-11-28 call).
+// Once a month through claim("analytics_monthly", "<YYYY-MM>"). The 2nd and 3rd are
+// retries, so a Google outage on the 1st does not lose the whole month.
 const ANALYTICS_HOUR = 9;
+const ANALYTICS_LAST_DAY = 3;
 
-export function isAnalyticsWeeklyDue(now: Date): boolean {
-  const { dow, hour } = localParts(now);
-  return dow === MONDAY && hour >= ANALYTICS_HOUR && hour < DIGEST_CUTOFF_HOUR;
+export function isAnalyticsMonthlyDue(now: Date): boolean {
+  const { d, hour } = localParts(now);
+  return d <= ANALYTICS_LAST_DAY && hour >= ANALYTICS_HOUR && hour < DIGEST_CUTOFF_HOUR;
 }

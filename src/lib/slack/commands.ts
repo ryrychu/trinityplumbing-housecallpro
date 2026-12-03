@@ -14,7 +14,7 @@ import { listOpenEstimates, listUnpaidInvoices } from "@/lib/mobile/money";
 import { parseDeclined, type DeclinedCommand } from "@/lib/declined/parse";
 import { renderDeclined } from "@/lib/declined/declined";
 import { parseFieldy, renderFieldy, type FieldyCommand } from "@/lib/fieldy/fieldy";
-import { parseTraffic, renderTraffic, type TrafficCommand } from "@/lib/analytics/weekly";
+import { parseTraffic, renderTraffic, type TrafficCommand } from "@/lib/analytics/monthly";
 import type { SlackReply } from "./respond";
 
 export type Command =
@@ -144,7 +144,7 @@ export const HELP_TEXT = [
   "`/trinity money` — open estimates and unpaid invoices",
   "`/trinity declined` — log a call we turned down (too busy or too far)",
   "`/trinity fieldy preview` — today's Fieldy checklist, shown only to you",
-  "`/trinity traffic preview` — last week's website traffic post, shown only to you",
+  "`/trinity traffic preview` — last month's website traffic post, shown only to you",
 ].join("\n");
 
 // Most answers are mrkdwn text; the traffic preview is Block Kit.
