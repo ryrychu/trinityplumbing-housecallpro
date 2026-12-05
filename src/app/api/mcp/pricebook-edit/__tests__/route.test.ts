@@ -2,8 +2,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { POST, GET, DELETE } from "../route";
 import { GET as metadataGET } from "@/app/.well-known/oauth-protected-resource/api/mcp/pricebook-edit/route";
-import { readRpcBody, serveMcpModern as serveMcp } from "@/lib/mcp/handler";
-import { Client as ModernClient, StreamableHTTPClientTransport as ModernHttp } from "@modelcontextprotocol/client";
+import { readRpcBody, serveMcp } from "@/lib/mcp/handler";
 import { Client as LegacyClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport as LegacyHttp } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { PRICEBOOK_EDIT_RESOURCE } from "@/lib/mcp/auth";
@@ -67,14 +66,14 @@ describe("/api/mcp/pricebook-edit", () => {
     expect(body.result.content[0].text).toBe(NOT_EDITOR_TEXT);
   });
 
-  describe("speaks both MCP eras", () => {
+  describe("serves ChatGPT the way Trinity Tasks does (SDK v1 plus the -32022 fallback)", () => {
     const TOOLS = [
       "find_items", "list_categories", "recent_changes", "check_write_access", "preview_material_changes",
       "apply_material_changes", "add_material", "request_service_changes", "undo_change",
     ];
     const URL_ = "https://ops.example.com/api/mcp/pricebook-edit";
 
-    /** A fetch that sends every request straight to serveMcpModern, with a signed-in Dave, and records the log lines. */
+    /** A fetch that sends every request straight to serveMcp, with a signed-in Dave, and records the log lines. */
     function served(lines: Array<Record<string, unknown>>) {
       return async (input: RequestInfo | URL, init?: RequestInit) => {
         const headers = new Headers(init?.headers);
@@ -88,27 +87,37 @@ describe("/api/mcp/pricebook-edit", () => {
       };
     }
 
-    it("a 2026-07-28 client (ChatGPT in a chat) discovers the server, lists all nine tools and calls one", async () => {
+    it("answers a 2026-07-28 client with the spec's fallback error, so ChatGPT drops to 2025 as it does for Trinity Tasks", async () => {
       const lines: Array<Record<string, unknown>> = [];
-      // Pinned: the modern era only, no fallback, so this fails loudly if the server can't speak 2026-07-28.
-      const client = new ModernClient({ name: "chat", version: "1" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
-      await client.connect(new ModernHttp(new URL(URL_), { fetch: served(lines) }));
+      const res = await served(lines)(URL_, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2026-07-28" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "server/discover", params: {} }),
+      });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ jsonrpc: "2.0", id: 7, error: { code: -32022, data: { requested: "2026-07-28" } } });
+    });
+
+    it("lists tools with draft-07 schemas in plain JSON, like the connectors that work in chats", async () => {
+      const res = await served([])(URL_, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },
+        body: JSON.stringify(LIST),
+      });
+      expect(res.headers.get("content-type")).toContain("application/json");
+      const body = (await res.json()) as { result: { tools: Array<{ name: string; inputSchema: { $schema?: string } }> } };
+      expect(body.result.tools.map((t) => t.name)).toEqual(TOOLS);
+      for (const t of body.result.tools) expect(t.inputSchema.$schema ?? "").not.toContain("2020-12");
+    });
+
+    it("a 2025-era client (ChatGPT after the fallback) initializes, lists all nine tools and calls one", async () => {
+      const lines: Array<Record<string, unknown>> = [];
+      const client = new LegacyClient({ name: "chat", version: "1" });
+      await client.connect(new LegacyHttp(new URL(URL_), { fetch: served(lines) }));
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name)).toEqual(TOOLS);
       const r = await client.callTool({ name: "list_categories", arguments: {} });
       expect(r.isError).not.toBe(true);
-      await client.close();
-      expect(lines.some((l) => (l.methods as string[]).includes("tools/list") && l.status === 200)).toBe(true);
-      // The modern protocol, not a fallback: no initialize handshake at all.
-      expect(lines.flatMap((l) => l.methods as string[])).not.toContain("initialize");
-    });
-
-    it("a 2025-era client (ChatGPT installing the app) still initializes and lists all nine tools", async () => {
-      const lines: Array<Record<string, unknown>> = [];
-      const client = new LegacyClient({ name: "install", version: "1" });
-      await client.connect(new LegacyHttp(new URL(URL_), { fetch: served(lines) }));
-      const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(TOOLS);
       await client.close();
       expect(lines.find((l) => (l.methods as string[]).includes("tools/list"))).toMatchObject({ status: 200, listed: TOOLS });
     });
