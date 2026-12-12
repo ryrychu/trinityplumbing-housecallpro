@@ -19,6 +19,7 @@ import {
 } from "./openai";
 import { corsHeaders, isListedOrigin, preflightResponse, siteFor } from "./origin";
 import { buildInstructions } from "./prompt";
+import { focusKnowledge } from "./relevance";
 import { hashIp, type RateInput, type RateResult } from "./rateLimit";
 import type { ChatKnowledge } from "./schema";
 import type { ChatStore } from "./store";
@@ -145,7 +146,7 @@ export async function handleChat(req: Request, deps: ChatDeps): Promise<Response
   const knowledge = await deps.loadKnowledge(site);
   const answer = knowledge
     ? await deps.ask(
-        buildChatRequest(buildInstructions(knowledge), input.messages, {
+        buildChatRequest(buildInstructions(focusKnowledge(knowledge, input.messages)), input.messages, {
           model: chatModel(deps.env),
           maxOutputTokens: maxOutputTokens(deps.env),
           url: chatAiUrl(deps.env),
