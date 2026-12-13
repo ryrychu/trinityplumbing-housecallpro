@@ -35,7 +35,10 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: fal
 type ToolResult = { isError?: boolean; content: { type: "text"; text: string }[] };
 const json = (b: unknown): ToolResult => ({ content: [{ type: "text", text: JSON.stringify(b, null, 2) }] });
 const refuse = (t: string): ToolResult => ({ isError: true, content: [{ type: "text", text: t }] });
-const MONEY = z.union([z.number(), z.string().max(20)]);
+// Plain number schemas only: no anyOf, no exclusiveMinimum. On Dec 13 ChatGPT fetched all
+// nine tools but offered none in a chat while connectors without those keywords worked.
+// parseMoney still checks the amount.
+const MONEY = z.number().min(0);
 
 const KEY_CANNOT_WRITE_CODE = "key_cannot_write";
 /** The old values of the fields a change touched, e.g. 'price was $2.50; cost was $0.90'. */
@@ -230,7 +233,7 @@ export function createPricebookEditMcpServer(deps: PricebookEditToolDeps, caller
   server.registerTool("undo_change", {
     title: "Undo a change",
     description: "Puts back the old values for a change id or a whole batchId (from recent_changes), up to 30 days. Skips items changed since. Dismisses pending service requests.",
-    inputSchema: { changeId: z.number().int().positive().optional(), batchId: z.string().min(1).max(100).optional() },
+    inputSchema: { changeId: z.number().int().min(1).optional(), batchId: z.string().min(1).max(100).optional() },
     annotations: WRITE,
   }, async ({ changeId, batchId }) => run("undo_change", async (editorId) => {
     if (changeId === undefined && !batchId) return refuse("Give a changeId or a batchId from recent_changes.");

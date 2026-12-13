@@ -40,6 +40,17 @@ describe("Trinity Price Book Editor", () => {
     expect(hints.apply_material_changes).toMatchObject({ readOnlyHint: false, destructiveHint: false });
   });
 
+  it("keeps input schemas to the plain shapes the connectors that work in ChatGPT chats use", async () => {
+    // Dec 13: ChatGPT fetched all nine tools yet offered none in a chat, while Trinity Tasks
+    // and the read-only price book (no anyOf, no exclusiveMinimum) worked.
+    const { client } = await connect(DAVE);
+    const { tools } = await client.listTools();
+    const json = JSON.stringify(tools.map((t) => t.inputSchema));
+    for (const keyword of ["anyOf", "oneOf", "allOf", "exclusiveMinimum", "exclusiveMaximum"]) {
+      expect(json).not.toContain(`"${keyword}"`);
+    }
+  });
+
   it("refuses every tool for anyone else, before any work", async () => {
     const { client, hcp, slack } = await connect("someone");
     const calls: Array<[string, Record<string, unknown>]> = [
@@ -66,7 +77,7 @@ describe("Trinity Price Book Editor", () => {
 
   it("previews then applies a price change", async () => {
     const { client, hcp } = await connect(ELLA);
-    const p = JSON.parse(text(await client.callTool({ name: "preview_material_changes", arguments: { items: [{ uuid: "m1", price: "2.75" }] } })));
+    const p = JSON.parse(text(await client.callTool({ name: "preview_material_changes", arguments: { items: [{ uuid: "m1", price: 2.75 }] } })));
     expect(p.previewId).toBeTruthy();
     expect(p.changes[0]).toMatchObject({ uuid: "m1", change: "price $2.50 → $2.75" });
     const a = JSON.parse(text(await client.callTool({ name: "apply_material_changes", arguments: { previewId: p.previewId } })));
