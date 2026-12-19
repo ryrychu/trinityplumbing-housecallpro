@@ -65,6 +65,7 @@ vi.mock("@/lib/housecall/client", () => ({
 
 vi.mock("@/lib/notifications/dedupe", () => ({
   claim: claimMock,
+  release: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@/lib/notifications/dispatch", () => ({
@@ -545,6 +546,46 @@ describe("GET /api/cron/sync", () => {
       await GET(authorizedRequest());
 
       expect(claimMock).not.toHaveBeenCalledWith(expect.anything(), "daily_digest", expect.anything());
+    });
+
+    describe("newsletter reminder", () => {
+      const NEWSLETTER_WEBHOOK = "https://hooks.slack.com/services/NEWSLETTER";
+      afterEach(() => {
+        delete process.env.SLACK_WEBHOOK_NEWSLETTER;
+      });
+
+      it("posts once to the newsletter channel on a reminder date", async () => {
+        process.env.SLACK_WEBHOOK_NEWSLETTER = NEWSLETTER_WEBHOOK;
+        vi.setSystemTime(new Date("2026-11-24T12:00:00Z")); // Tue 07:00 EST
+
+        await GET(authorizedRequest());
+
+        expect(claimMock).toHaveBeenCalledWith(expect.anything(), "newsletter_reminder", "2026-12-01");
+        const posts = postSlackMock.mock.calls.filter(([url]) => url === NEWSLETTER_WEBHOOK);
+        expect(posts).toHaveLength(1);
+        expect(String(posts[0][1])).toContain("Newsletter reminder");
+      });
+
+      it("posts nothing on a repeat run that finds it claimed", async () => {
+        process.env.SLACK_WEBHOOK_NEWSLETTER = NEWSLETTER_WEBHOOK;
+        claimMock.mockResolvedValue(false);
+        vi.setSystemTime(new Date("2026-11-24T12:00:00Z"));
+
+        await GET(authorizedRequest());
+
+        expect(postSlackMock.mock.calls.filter(([url]) => url === NEWSLETTER_WEBHOOK)).toHaveLength(0);
+      });
+
+      it("stays silent with Slack alerts off", async () => {
+        process.env.SLACK_WEBHOOK_NEWSLETTER = NEWSLETTER_WEBHOOK;
+        slackAlertsEnabledMock.mockReturnValue(false);
+        vi.setSystemTime(new Date("2026-11-24T12:00:00Z"));
+
+        await GET(authorizedRequest());
+
+        expect(claimMock).not.toHaveBeenCalledWith(expect.anything(), "newsletter_reminder", expect.anything());
+        expect(postSlackMock).not.toHaveBeenCalled();
+      });
     });
 
     it("posts the week-ahead before the daily digest on Monday, both to the schedule webhook", async () => {

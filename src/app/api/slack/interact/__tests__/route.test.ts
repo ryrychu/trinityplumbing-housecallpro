@@ -2,12 +2,22 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHmac } from "node:crypto";
 
-const { tapMock, pbTapMock, waitUntilMock } = vi.hoisted(() => ({
+const { tapMock, pbTapMock, waitUntilMock, confirmMock, postMock } = vi.hoisted(() => ({
   tapMock: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   pbTapMock: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   waitUntilMock: vi.fn((p: Promise<unknown>) => p),
+  confirmMock: vi.fn<(...args: unknown[]) => Promise<string>>(),
+  postMock: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
 }));
 vi.mock("@vercel/functions", () => ({ waitUntil: waitUntilMock }));
+vi.mock("@/lib/newsletter/send", async (orig) => ({
+  ...(await orig<typeof import("@/lib/newsletter/send")>()),
+  confirmNewsletterSend: confirmMock,
+}));
+vi.mock("@/lib/slack/respond", async (orig) => ({
+  ...(await orig<typeof import("@/lib/slack/respond")>()),
+  postToResponseUrl: postMock,
+}));
 vi.mock("@/lib/tasks/interact", async (orig) => ({
   ...(await orig<typeof import("@/lib/tasks/interact")>()),
   handleChecklistTap: tapMock,
@@ -30,18 +40,17 @@ vi.mock("@/lib/pricebook/edit/deps", async (orig) => ({
 }));
 
 import { POST } from "../route";
+import { CANCEL_ACTION_ID, CONFIRM_ACTION_ID } from "@/lib/newsletter/send";
 
 const SECRET = "test-signing-secret";
 
-function signedRequest(payload: unknown, opts: { ts?: number; secret?: string } = {}) {
+function signedRequest(payload: unknown, opts: { ts?: number; secret?: string; retry?: boolean } = {}) {
   const body = new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
   const ts = String(opts.ts ?? Math.floor(Date.now() / 1000));
   const sig = "v0=" + createHmac("sha256", opts.secret ?? SECRET).update(`v0:${ts}:${body}`).digest("hex");
-  return new Request("https://ops.example.com/api/slack/interact", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", "x-slack-request-timestamp": ts, "x-slack-signature": sig },
-    body,
-  });
+  const headers: Record<string, string> = { "Content-Type": "application/x-www-form-urlencoded", "x-slack-request-timestamp": ts, "x-slack-signature": sig };
+  if (opts.retry) headers["x-slack-retry-num"] = "1";
+  return new Request("https://ops.example.com/api/slack/interact", { method: "POST", headers, body });
 }
 
 const TAP = {
@@ -119,5 +128,87 @@ describe("/api/slack/interact price book taps", () => {
     vi.stubEnv("MCP_PRICEBOOK_EDIT_ENABLED", "true");
     await POST(signedRequest(TAP));
     expect(tapMock).not.toHaveBeenCalled();
+  });
+});
+
+const RESPONSE_URL = "https://hooks.slack.com/actions/T1/2/abc";
+
+function newsletterClick(actionId: string, opts: { responseUrl?: string | null } = {}) {
+  return {
+    type: "block_actions",
+    user: { id: "U_DAVE" },
+    ...(opts.responseUrl === null ? {} : { response_url: opts.responseUrl ?? RESPONSE_URL }),
+    actions: [{ action_id: actionId, value: "the-value" }],
+  };
+}
+
+describe("/api/slack/interact newsletter buttons", () => {
+  beforeEach(() => {
+    confirmMock.mockReset().mockResolvedValue("Sending.");
+    postMock.mockReset().mockResolvedValue(true);
+    vi.stubEnv("SLACK_FIELDY_ENABLED", "");
+    vi.stubEnv("SLACK_COMMANDS_ENABLED", "true");
+  });
+
+  it("rejects a bad signature without confirming", async () => {
+    const res = await POST(signedRequest(newsletterClick(CONFIRM_ACTION_ID), { secret: "wrong" }));
+    expect(res.status).toBe(401);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses to run with no signing secret", async () => {
+    vi.stubEnv("SLACK_SIGNING_SECRET", "");
+    const res = await POST(signedRequest(newsletterClick(CONFIRM_ACTION_ID)));
+    expect(res.status).toBe(503);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when commands are switched off, even with another switch on", async () => {
+    vi.stubEnv("SLACK_COMMANDS_ENABLED", "false");
+    vi.stubEnv("SLACK_FIELDY_ENABLED", "true");
+    await POST(signedRequest(newsletterClick(CONFIRM_ACTION_ID)));
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("passes the clicking user and button value to confirm, and posts the outcome", async () => {
+    const res = await POST(signedRequest(newsletterClick(CONFIRM_ACTION_ID)));
+    expect(res.status).toBe(200);
+    expect(confirmMock).toHaveBeenCalledWith("U_DAVE", "the-value", expect.any(Date));
+    await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith(RESPONSE_URL, "Sending."));
+    expect(tapMock).not.toHaveBeenCalled();
+    expect(pbTapMock).not.toHaveBeenCalled();
+  });
+
+  it("does no work on a Slack retry", async () => {
+    await POST(signedRequest(newsletterClick(CONFIRM_ACTION_ID), { retry: true }));
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("never starts a send without a way to report the outcome", async () => {
+    await POST(signedRequest(newsletterClick(CONFIRM_ACTION_ID, { responseUrl: null })));
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("Cancel sends nothing", async () => {
+    await POST(signedRequest(newsletterClick(CANCEL_ACTION_ID)));
+    expect(confirmMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(postMock).toHaveBeenCalledWith(RESPONSE_URL, "Cancelled. Nothing was sent."));
+  });
+
+  it("ignores unknown actions", async () => {
+    const res = await POST(signedRequest(newsletterClick("something_else")));
+    expect(res.status).toBe(200);
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(postMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a thrown confirm without sending details to the channel", async () => {
+    confirmMock.mockRejectedValue(new Error("secret detail"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await POST(signedRequest(newsletterClick(CONFIRM_ACTION_ID)));
+    await vi.waitFor(() => expect(postMock).toHaveBeenCalled());
+    expect(postMock.mock.calls[0][1]).not.toContain("secret detail");
+    spy.mockRestore();
   });
 });

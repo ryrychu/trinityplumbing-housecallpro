@@ -9,7 +9,8 @@
 import { NextResponse } from "next/server";
 import { waitUntil } from "@vercel/functions";
 import { verifySlackSignature } from "@/lib/slack/verify";
-import { parseCommand, renderCommand } from "@/lib/slack/commands";
+import { parseCommand, renderCommand, type Command } from "@/lib/slack/commands";
+import { prepareNewsletterSend } from "@/lib/newsletter/send";
 import { postToResponseUrl, type SlackReply } from "@/lib/slack/respond";
 
 // A schedule read pages every job, customer and technician row. Comfortably
@@ -25,6 +26,14 @@ const FAILURE_TEXT = "I couldn't reach the schedule just now — try again in a 
 function ephemeral(reply: string | SlackReply, status = 200) {
   const content = typeof reply === "string" ? { text: reply } : { text: reply.text, blocks: reply.blocks };
   return NextResponse.json({ response_type: "ephemeral", ...content }, { status });
+}
+
+// newsletterSend needs to know who asked, so it is answered here rather than in
+// renderCommand. Its reply carries Confirm/Cancel buttons only once every check passes.
+// Not async: every other command gets renderCommand's own promise, unchanged.
+function reply(cmd: Command, userId: string | null, now: Date): Promise<string | SlackReply> {
+  if (cmd.kind !== "newsletterSend") return renderCommand(cmd, now);
+  return prepareNewsletterSend(userId, now).then(({ text, blocks }) => (blocks ? { text, blocks } : text));
 }
 
 export async function POST(req: Request) {
@@ -81,18 +90,23 @@ export async function POST(req: Request) {
 
   const params = new URLSearchParams(rawBody);
   const responseUrl = params.get("response_url");
-  const cmd = parseCommand(params.get("text") ?? "", params.get("user_id"));
+  const userId = params.get("user_id");
+  const cmd = parseCommand(params.get("text") ?? "", userId);
 
   if (!responseUrl) {
     // Nowhere to send the real answer, so answer inline. Reachable in normal
     // operation, not just from a hand-made request: Slack's ssl_check=1 probe
     // (sent when the command's Request URL is saved in the app config) is
     // signed like a real request but carries no response_url and no text.
+    // The newsletter send answers in text only: with no response_url there is
+    // nowhere a Confirm button could land.
     return ephemeral(
-      await renderCommand(cmd, new Date()).catch((err) => {
-        console.error("[slack] command failed:", err instanceof Error ? err.message : String(err));
-        return FAILURE_TEXT;
-      })
+      await reply(cmd, userId, new Date())
+        .then((r) => (cmd.kind === "newsletterSend" && typeof r !== "string" ? r.text : r))
+        .catch((err) => {
+          console.error("[slack] command failed:", err instanceof Error ? err.message : String(err));
+          return FAILURE_TEXT;
+        })
     );
   }
 
@@ -101,16 +115,16 @@ export async function POST(req: Request) {
   // the retry the guard above then has to swallow.
   waitUntil(
     (async () => {
-      let reply: string | SlackReply;
+      let answer: string | SlackReply;
       try {
-        reply = await renderCommand(cmd, new Date());
+        answer = await reply(cmd, userId, new Date());
       } catch (err) {
         // Log the message; post a plain sentence. A raw Supabase error can
         // carry customer rows, and this reply lands in a chat window.
         console.error("[slack] command failed:", err instanceof Error ? err.message : String(err));
-        reply = FAILURE_TEXT;
+        answer = FAILURE_TEXT;
       }
-      await postToResponseUrl(responseUrl, reply);
+      await postToResponseUrl(responseUrl, answer);
     })()
   );
 

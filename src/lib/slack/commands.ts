@@ -15,10 +15,22 @@ import { parseDeclined, type DeclinedCommand } from "@/lib/declined/parse";
 import { renderDeclined } from "@/lib/declined/declined";
 import { parseFieldy, renderFieldy, type FieldyCommand } from "@/lib/fieldy/fieldy";
 import { parseTraffic, renderTraffic, type TrafficCommand } from "@/lib/analytics/monthly";
+import { postNewsletterReminderNow } from "@/lib/newsletter/reminder";
 import type { SlackReply } from "./respond";
 
 export type Command =
-  | { kind: "today" | "tomorrow" | "week" | "nextWeek" | "money" | "help" }
+  | {
+      kind:
+        | "today"
+        | "tomorrow"
+        | "week"
+        | "nextWeek"
+        | "money"
+        | "help"
+        | "newsletterRemind";
+    }
+  // Its own member so renderCommand's Exclude below really removes it.
+  | { kind: "newsletterSend" }
   | { kind: "weekday"; dow: number }
   | DeclinedCommand
   | FieldyCommand
@@ -54,6 +66,10 @@ export function parseCommand(text: string, userId: string | null = null): Comman
   if (t === "week" || t === "this week") return { kind: "week" };
   if (t === "next week" || t === "nextweek") return { kind: "nextWeek" };
   if (t === "money") return { kind: "money" };
+  // Exact phrases only. A bare "/trinity newsletter" is help, so a slip of the
+  // keyboard can never start a send.
+  if (t === "newsletter remind") return { kind: "newsletterRemind" };
+  if (t === "newsletter send") return { kind: "newsletterSend" };
 
   const dow = WEEKDAYS[t];
   // typeof, not `!== undefined`: WEEKDAYS is an object literal and so inherits
@@ -99,6 +115,8 @@ export function resolveWindow(
 
     case "help":
     case "money":
+    case "newsletterRemind":
+    case "newsletterSend":
       return null;
 
     case "today":
@@ -145,11 +163,18 @@ export const HELP_TEXT = [
   "`/trinity declined` — log a call we turned down (too busy or too far)",
   "`/trinity fieldy preview` — today's Fieldy checklist, shown only to you",
   "`/trinity traffic preview` — last month's website traffic post, shown only to you",
+  "`/trinity newsletter remind` — post the newsletter reminder to the newsletter channel",
+  "`/trinity newsletter send` — email the newsletter (approved people only, asks you to confirm first)",
 ].join("\n");
 
 // Most answers are mrkdwn text; the traffic preview is Block Kit.
-export async function renderCommand(cmd: Command, now: Date): Promise<string | SlackReply> {
+// newsletterSend is excluded: it needs to know who asked, so the route handles it.
+export async function renderCommand(
+  cmd: Exclude<Command, { kind: "newsletterSend" }>,
+  now: Date
+): Promise<string | SlackReply> {
   if (cmd.kind === "help") return HELP_TEXT;
+  if (cmd.kind === "newsletterRemind") return postNewsletterReminderNow(now);
 
   if (cmd.kind === "money") {
     const [estimates, invoices] = await Promise.all([

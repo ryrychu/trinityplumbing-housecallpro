@@ -30,7 +30,7 @@ export function mondayDateKey(now: Date): string {
   return `${monday.getUTCFullYear()}-${pad(monday.getUTCMonth() + 1)}-${pad(monday.getUTCDate())}`;
 }
 
-function inMorningWindow(now: Date): boolean {
+export function inMorningWindow(now: Date): boolean {
   const { hour } = localParts(now);
   return hour >= DIGEST_HOUR && hour < DIGEST_CUTOFF_HOUR;
 }

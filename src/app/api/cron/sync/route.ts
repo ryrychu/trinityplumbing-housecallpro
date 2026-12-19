@@ -25,6 +25,7 @@ import {
 } from "@/lib/notifications/schedule";
 import { renderDigest, isDigestKind } from "@/lib/notifications/digest";
 import { postSlack, slackAlertsEnabled } from "@/lib/slack/client";
+import { runNewsletterReminderPass } from "@/lib/newsletter/reminder";
 
 // A steady-state incremental run costs ~2s (each resource stops after one page);
 // the daily invoice reconcile below costs ~70s. 300s leaves generous headroom.
@@ -491,6 +492,13 @@ export async function GET(req: Request) {
     } catch (err) {
       // A Slack/digest problem must never fail the sync the dashboard depends on.
       console.error("[cron] daily digest pass failed:", err);
+    }
+
+    try {
+      await runNewsletterReminderPass(supabase, now);
+    } catch (err) {
+      // A Slack problem must never fail the sync the dashboard depends on.
+      console.error("[cron] newsletter reminder pass failed:", err);
     }
   }
 
