@@ -48,9 +48,12 @@ describe("locationKey", () => {
     expect(locationKey("578 Aviation Rd", "Queensbury")).not.toBe(locationKey("578 Aviation Rd", "Glens Falls"));
   });
 
-  it("keeps a street made only of street-type words", () => {
-    expect(locationKey("Court St", "Troy")).toBe("court st|troy");
-    expect(streetCore("Court St")).toBe("court st");
+  it("drops only the trailing street type, keeping street names that are street-type words", () => {
+    expect(locationKey("Court St", "Troy")).toBe("court|troy");
+    expect(streetCore("12 Court St")).toBe("12 court");
+    expect(streetCore("12 Circle Dr")).toBe("12 circle");
+    expect(streetCore("12 Court")).toBe("12 court");
+    expect(streetCore("Route 9")).toBe("route 9");
   });
 
   it("reduces a street to its number and name for the same-place check", () => {
@@ -166,6 +169,18 @@ describe("findLapsedLocations", () => {
       12
     );
     expect(ids(rows)).toEqual(["job_other_customer"]);
+  });
+
+  it("keeps 12 Court St and 12 Circle Dr apart for the same customer", () => {
+    const rows = findLapsedLocations(
+      [
+        visit({ id: "job_court", street: "12 Court St", city: "Troy", scheduledStart: "2025-01-10T14:00:00Z" }),
+        visit({ id: "job_circle", street: "12 Circle Dr", city: "Troy", scheduledStart: "2026-11-01T14:00:00Z" }),
+      ],
+      NOW,
+      12
+    );
+    expect(ids(rows)).toEqual(["job_court"]);
   });
 
   it("keeps each location of a multi-site customer apart", () => {

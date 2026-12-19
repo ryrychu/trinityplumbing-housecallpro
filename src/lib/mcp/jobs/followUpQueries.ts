@@ -6,6 +6,9 @@ import type { VisitJob } from "./followUps";
 // PostgREST returns at most 1000 rows per request, so every job is paged in.
 // ~3k jobs today: a few small requests, and `raw` itself is never sent back.
 const PAGE_SIZE = 1000;
+// A server that ignores range() would otherwise page forever. 100 pages is
+// 100k jobs, ~30 times Trinity's history.
+export const MAX_PAGES = 100;
 const ID_CHUNK = 200;
 
 const VISIT_COLUMNS =
@@ -38,7 +41,11 @@ export async function listVisitHistory(): Promise<VisitJob[]> {
   // Moves on by the rows actually returned and stops only at an empty page:
   // if PostgREST's max-rows is ever set below PAGE_SIZE, a short page is not
   // the end, and stepping by PAGE_SIZE would skip rows.
-  for (;;) {
+  for (let page = 0; ; page++) {
+    if (page >= MAX_PAGES) {
+      console.error(`[mcp-jobs] job history stopped after ${MAX_PAGES} pages (${out.length} jobs); is range() being ignored?`);
+      break;
+    }
     const { data, error } = await supabase
       .from("jobs")
       .select(VISIT_COLUMNS)

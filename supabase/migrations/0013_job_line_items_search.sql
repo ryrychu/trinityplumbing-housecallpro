@@ -59,7 +59,10 @@ create index job_line_items_description_trgm_idx on job_line_items using gin (de
 -- list is newest-change first, so a few always-failing jobs would otherwise
 -- take the whole per-run cap forever): next_try_at doubles from 15 minutes,
 -- and after 5 failures for the same HCP version the job waits until it
--- changes in HCP (failed_for_updated_at no longer matches).
+-- changes in HCP (failed_for_updated_at no longer matches). 404s that no
+-- other successful fetch in the run vouched for back off but never park (see
+-- src/lib/sync/lineItems.ts). To retry every parked job at once, e.g. after
+-- fixing the client: update job_line_item_syncs set attempts = 0, next_try_at = null;
 create table job_line_item_syncs (
   job_id                text primary key,
   job_updated_at        text,               -- jobs.raw->>'updated_at' when items were last stored
@@ -84,7 +87,10 @@ select
   coalesce(s.attempts, 0) as attempts
 from jobs j
 left join job_line_item_syncs s on s.job_id = j.id
-where (s.job_id is null or s.job_updated_at is distinct from j.raw->>'updated_at')
+-- item_count is null until a job's line items were stored once, so a job with
+-- no HCP updated_at that only ever failed (job_updated_at null = null) still
+-- shows up.
+where (s.job_id is null or s.item_count is null or s.job_updated_at is distinct from j.raw->>'updated_at')
   -- Every term is coalesced so a missing sync row or a null never turns the
   -- whole test into null (which would hide the job).
   and not (

@@ -113,6 +113,9 @@ export async function backfillJobLineItems(
       break;
     }
     if (outcome === "tripped") {
+      opts.log(
+        "Stopped: 5 fetches in a row returned 404. Those jobs back off; a re-run moves past them. If every re-run stops here too, the endpoint differs from the spec: fix the client first."
+      );
       summary.aborted = true;
       break;
     }

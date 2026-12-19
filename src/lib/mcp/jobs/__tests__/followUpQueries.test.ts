@@ -102,6 +102,15 @@ describe("listVisitHistory", () => {
     expect(jobs.map((j) => j.id)).toEqual(all.map((r) => r.id));
   });
 
+  it("stops after 100 pages, loudly, if the server ignores the range", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const calls = fakeSupabase(() => ({ data: all.slice(0, 1000), error: null }));
+    await listVisitHistory();
+    expect(calls).toHaveLength(100);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining("stopped after 100 pages"));
+    errors.mockRestore();
+  });
+
   it("throws on a query error", async () => {
     fakeSupabase(() => ({ data: null, error: { message: "boom" } }));
     await expect(listVisitHistory()).rejects.toThrow("follow-up query failed: boom");

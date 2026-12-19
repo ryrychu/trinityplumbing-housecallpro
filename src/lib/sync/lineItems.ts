@@ -15,8 +15,10 @@
 //     a few always-failing jobs can't take the whole per-run cap; after 5
 //     failures the job waits until it changes in HCP;
 //   - a 404 is only taken as "this job has no line items any more" once
-//     another job in the same run fetched fine. If every fetch 404s, the
-//     endpoint itself is wrong, so the run stops without marking anything;
+//     another job in the same run fetched fine. If the first 5 fetches of a
+//     run all 404, the endpoint may be wrong, so the run stops; those 5 jobs
+//     are recorded as failures (backing off, so the queue moves on to other
+//     jobs next run) but never as having no line items, and never parked;
 //   - the ~3k-job history is filled by scripts/backfill-job-line-items.mts in
 //     one local run (no timeout), or, if that never runs, by the cron's
 //     per-run cap a batch at a time.
@@ -48,14 +50,18 @@ export const MAX_FAILED_ATTEMPTS = 5;
 const FIRST_BACKOFF_MS = 15 * 60_000;
 const MAX_BACKOFF_MS = 24 * 3_600_000;
 
-// This many 404s in a row, with no successful fetch in the run, means the
-// endpoint is wrong, not that every job was deleted.
+// This many 404s in a row, with no successful fetch in the run, may mean the
+// endpoint is wrong rather than that every job was deleted.
 export const NOT_FOUND_TRIP = 5;
 export const NOT_FOUND_WARNING =
-  "[line-items] every fetch returned 404 — check the endpoint (GET /jobs/{id}/line_items). Stopped without marking any job.";
+  "[line-items] every fetch returned 404 — check the endpoint (GET /jobs/{id}/line_items). Stopped this run; those jobs back off and none was marked as having no line items.";
 
 const PENDING_COLUMNS = "id, job_updated_at, failed_for_updated_at, attempts";
 const PAGE_SIZE = 1000;
+// A server that ignores range() would otherwise page forever.
+export const MAX_PAGES = 100;
+// Below this, a fetch would mostly time out and record a spurious failure.
+const MIN_FETCH_MS = 2_000;
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -83,10 +89,10 @@ export function mapLineItem(jobId: string, item: HcpLineItem, index: number) {
 }
 
 // Replaces the job's stored line items with `items`, then marks the job as
-// stored for `jobUpdatedAt` and clears any failure record. Not one
-// transaction: if the insert fails after the delete, the job briefly has no
-// line items, but the marker isn't written, so the job stays pending and a
-// later run puts them back.
+// stored for `jobUpdatedAt` and clears any failure record. Upserts first and
+// only then deletes the job's rows that are no longer in HCP, so a failure at
+// any step leaves the old line items searchable; the marker is written last,
+// so a failed job stays pending and a later run finishes the job.
 export async function storeJobLineItems(
   supabase: SupabaseClient,
   jobId: string,
@@ -94,11 +100,17 @@ export async function storeJobLineItems(
   items: HcpLineItem[]
 ): Promise<number> {
   const rows = items.map((item, i) => mapLineItem(jobId, item, i));
-  const del = await supabase.from("job_line_items").delete().eq("job_id", jobId);
-  if (del.error) throw new Error(`job_line_items delete failed for ${jobId}: ${del.error.message}`);
   if (rows.length > 0) {
     const ins = await supabase.from("job_line_items").upsert(rows, { onConflict: "job_id,id" });
     if (ins.error) throw new Error(`job_line_items upsert failed for ${jobId}: ${ins.error.message}`);
+  }
+  const existing = await supabase.from("job_line_items").select("id").eq("job_id", jobId);
+  if (existing.error) throw new Error(`job_line_items read failed for ${jobId}: ${existing.error.message}`);
+  const keep = new Set(rows.map((r) => r.id));
+  const stale = ((existing.data ?? []) as { id: string }[]).map((r) => r.id).filter((id) => !keep.has(id));
+  if (stale.length > 0) {
+    const del = await supabase.from("job_line_items").delete().eq("job_id", jobId).in("id", stale);
+    if (del.error) throw new Error(`job_line_items delete failed for ${jobId}: ${del.error.message}`);
   }
   const mark = await supabase.from("job_line_item_syncs").upsert({
     job_id: jobId,
@@ -120,14 +132,19 @@ export function backoffMs(attempts: number): number {
 
 // Records one more failure for this version of the job. Leaves the "stored"
 // columns alone, so a job that once had line items keeps them meanwhile.
+// `park: false` (the all-404 guard) backs the job off but never takes it to
+// the parking limit: if the endpoint was the problem, the job must come back
+// once it is fixed.
 export async function recordLineItemFailure(
   supabase: SupabaseClient,
   job: PendingJob,
   error: string,
-  nowMs: number
+  nowMs: number,
+  opts: { park?: boolean } = {}
 ): Promise<number> {
   const sameVersion = (job.failed_for_updated_at ?? null) === (job.job_updated_at ?? null) && (job.attempts ?? 0) > 0;
-  const attempts = sameVersion ? (job.attempts ?? 0) + 1 : 1;
+  let attempts = sameVersion ? (job.attempts ?? 0) + 1 : 1;
+  if (opts.park === false) attempts = Math.min(attempts, MAX_FAILED_ATTEMPTS - 1);
   const { error: err } = await supabase.from("job_line_item_syncs").upsert({
     job_id: job.id,
     failed_for_updated_at: job.job_updated_at,
@@ -157,7 +174,11 @@ export async function listPendingLineItemJobs(
     return (data ?? []) as PendingJob[];
   }
   const out: PendingJob[] = [];
-  for (;;) {
+  for (let page = 0; ; page++) {
+    if (page >= MAX_PAGES) {
+      console.error(`[line-items] pending list stopped after ${MAX_PAGES} pages (${out.length} jobs); is range() being ignored?`);
+      break;
+    }
     const { data, error } = await supabase
       .from("jobs_pending_line_items")
       .select(PENDING_COLUMNS)
@@ -222,8 +243,14 @@ export class LineItemRun {
       if (this.seenSuccess) return (await this.storeGone(job)) ? "gone" : "failed";
       this.held.push(job);
       if (this.held.length >= NOT_FOUND_TRIP) {
+        // Recorded as failures, not "no line items": maybe they were deleted
+        // in HCP, maybe the endpoint is wrong. Either way they back off, so
+        // the next run reaches other jobs instead of hitting the same five.
         this.tripped = true;
         this.opts.warn(NOT_FOUND_WARNING);
+        const held = this.held;
+        this.held = [];
+        for (const h of held) await this.fail(h, "HTTP 404 on every fetch so far in this run", { park: false });
         return "tripped";
       }
       return "held";
@@ -243,13 +270,13 @@ export class LineItemRun {
   }
 
   // End of run. 404s that no successful fetch vouched for are recorded as
-  // failures (so they back off), unless the guard tripped, in which case
-  // nothing is written: the endpoint is the problem, not the jobs.
+  // failures (so they back off), never as "no line items".
   async finish(): Promise<void> {
     const held = this.held;
     this.held = [];
-    if (this.tripped) return;
-    for (const h of held) await this.fail(h, "HTTP 404, and no other job fetched successfully in the same run");
+    for (const h of held) {
+      await this.fail(h, "HTTP 404, and no other job fetched successfully in the same run", { park: false });
+    }
   }
 
   private async storeGone(job: PendingJob): Promise<boolean> {
@@ -264,11 +291,11 @@ export class LineItemRun {
     }
   }
 
-  private async fail(job: PendingJob, error: string): Promise<void> {
+  private async fail(job: PendingJob, error: string, opts: { park?: boolean } = {}): Promise<void> {
     this.failed += 1;
     this.opts.warn(`[line-items] job ${job.id} failed: ${error}`);
     try {
-      await recordLineItemFailure(this.supabase, job, error, this.opts.nowMs());
+      await recordLineItemFailure(this.supabase, job, error, this.opts.nowMs(), opts);
     } catch (err) {
       this.opts.warn(`[line-items] ${message(err)}`);
     }
@@ -301,7 +328,7 @@ export async function syncPendingJobLineItems(
   const run = new LineItemRun(supabase, { nowMs, warn: (line) => console.error(line) });
   for (const job of jobs) {
     const left = deadline - nowMs();
-    if (left <= 0) {
+    if (left < MIN_FETCH_MS) {
       result.stoppedEarly = "deadline";
       break;
     }

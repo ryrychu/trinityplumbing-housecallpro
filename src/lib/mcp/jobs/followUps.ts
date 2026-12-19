@@ -63,15 +63,18 @@ const UNIT_MARKERS = new Set(["apt", "apartment", "unit", "ste", "suite", "fl", 
 
 const words = (s: string | null): string[] => (s ?? "").toLowerCase().match(/[a-z0-9]+/g) ?? [];
 
-// Drops street-type words, unless that would leave nothing ("Court St").
+// Drops only the trailing street type ("Rd", "Road"), and only when a street
+// name is left: "12 Court St" is "12 court" and "12 Circle Dr" is
+// "12 circle", two different places, and "12 Court" stays "12 court".
 function streetWords(street: string | null, cutAtUnit: boolean): string[] {
   let w = words(street);
   if (cutAtUnit) {
     const unit = w.findIndex((x, i) => i > 0 && UNIT_MARKERS.has(x));
     if (unit > 0) w = w.slice(0, unit);
   }
-  const named = w.filter((x) => !STREET_SUFFIXES.has(x));
-  return named.length > 0 ? named : w;
+  const rest = w.slice(0, -1);
+  if (w.length > 1 && STREET_SUFFIXES.has(w[w.length - 1]) && rest.some((x) => /[a-z]/.test(x))) return rest;
+  return w;
 }
 
 // "" when the job has no street: see the module comment for how those count.

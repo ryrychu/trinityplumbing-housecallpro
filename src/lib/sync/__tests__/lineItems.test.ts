@@ -21,6 +21,7 @@ interface Op {
   rows?: unknown;
   upsertOpts?: unknown;
   eq?: [string, unknown];
+  in?: [string, string[]];
   order?: [string, unknown];
   limit?: number;
   range?: [number, number];
@@ -31,7 +32,10 @@ type SyncRow = Record<string, unknown> & { job_id: string };
 // An in-memory stand-in for the three tables and the jobs_pending_line_items
 // view of migration 0013. The view's filter is written out below the way the
 // SQL has it, evaluated at `clock()`. Records every operation.
-function fakeDb(jobs: { id: string; updated_at: string | null }[], opts: { clock?: () => number; maxRows?: number } = {}) {
+function fakeDb(
+  jobs: { id: string; updated_at: string | null }[],
+  opts: { clock?: () => number; maxRows?: number; ignoreRange?: boolean } = {}
+) {
   const clock = opts.clock ?? Date.now;
   const ops: Op[] = [];
   const syncs = new Map<string, SyncRow>();
@@ -42,7 +46,7 @@ function fakeDb(jobs: { id: string; updated_at: string | null }[], opts: { clock
     jobs
       .filter((j) => {
         const s = syncs.get(j.id);
-        const changed = !s || s.job_updated_at !== j.updated_at;
+        const changed = !s || s.item_count == null || s.job_updated_at !== j.updated_at;
         const attempts = (s?.attempts as number | undefined) ?? 0;
         const backingOff =
           attempts > 0 &&
@@ -67,8 +71,12 @@ function fakeDb(jobs: { id: string; updated_at: string | null }[], opts: { clock
         if (failOn && failOn.table === table && failOn.op === op.op) {
           return { data: null, error: { message: `${table} ${op.op} down` } };
         }
+        if (op.op === "select" && table === "job_line_items") {
+          return { data: items.filter((i) => i.job_id === op.eq![1]).map((i) => ({ id: i.id })), error: null };
+        }
         if (op.op === "select") {
           let rows = pending();
+          if (opts.ignoreRange) return { data: rows.slice(0, 1000), error: null };
           if (op.range) {
             rows = rows.sort((a, b) => a.id.localeCompare(b.id));
             const [from, to] = op.range;
@@ -78,14 +86,20 @@ function fakeDb(jobs: { id: string; updated_at: string | null }[], opts: { clock
           return { data: rows.slice(0, op.limit), error: null };
         }
         if (op.op === "delete") {
-          for (let i = items.length - 1; i >= 0; i--) if (items[i].job_id === op.eq![1]) items.splice(i, 1);
+          for (let i = items.length - 1; i >= 0; i--) {
+            if (items[i].job_id === op.eq![1] && (!op.in || op.in[1].includes(items[i].id as string))) items.splice(i, 1);
+          }
           return { data: null, error: null };
         }
         if (table === "job_line_item_syncs") {
           const row = op.rows as SyncRow;
           syncs.set(row.job_id, { ...(syncs.get(row.job_id) ?? {}), ...row });
         } else {
-          items.push(...(op.rows as Record<string, unknown>[]));
+          for (const row of op.rows as Record<string, unknown>[]) {
+            const at = items.findIndex((i) => i.job_id === row.job_id && i.id === row.id);
+            if (at >= 0) items[at] = row;
+            else items.push(row);
+          }
         }
         return { data: null, error: null };
       };
@@ -110,6 +124,10 @@ function fakeDb(jobs: { id: string; updated_at: string | null }[], opts: { clock
           op.eq = [column, value];
           return builder;
         },
+        in(column: string, values: string[]) {
+          op.in = [column, values];
+          return builder;
+        },
         order(column: string, o: unknown) {
           op.order = [column, o];
           return builder;
@@ -131,6 +149,7 @@ function fakeDb(jobs: { id: string; updated_at: string | null }[], opts: { clock
   };
   return {
     supabase: client as unknown as SupabaseClient,
+    jobs,
     ops,
     syncs,
     items,
@@ -138,6 +157,7 @@ function fakeDb(jobs: { id: string; updated_at: string | null }[], opts: { clock
       failOn = f;
     },
     writes: () => ops.filter((o) => o.op !== "select"),
+    itemWrites: () => ops.filter((o) => o.op !== "select" && o.table === "job_line_items"),
   };
 }
 
@@ -159,12 +179,17 @@ const notFound = () => new HcpRequestError(404, "not found");
 function hcpWith(
   items: Record<string, HcpLineItem[] | Error | DOMException>,
   fallback: HcpLineItem[] | Error = []
-): LineItemSource & { calls: string[]; timeouts: (number | undefined)[] } {
+): LineItemSource & {
+  calls: string[];
+  timeouts: (number | undefined)[];
+  items: Record<string, HcpLineItem[] | Error | DOMException>;
+} {
   const calls: string[] = [];
   const timeouts: (number | undefined)[] = [];
   return {
     calls,
     timeouts,
+    items,
     async listJobLineItems(jobId: string, opts?: { timeoutMs?: number }) {
       calls.push(jobId);
       timeouts.push(opts?.timeoutMs);
@@ -216,16 +241,11 @@ describe("mapLineItem", () => {
 });
 
 describe("storeJobLineItems", () => {
-  it("replaces the job's line items keyed on (job_id, id), marks the job stored and clears failures", async () => {
+  it("upserts keyed on (job_id, id), marks the job stored and clears failures", async () => {
     const db = fakeDb([]);
     expect(await storeJobLineItems(db.supabase, "job_1", "2026-12-01T10:00:00Z", [WATER_HEATER])).toBe(1);
-    expect(db.writes().map((o) => `${o.table}:${o.op}`)).toEqual([
-      "job_line_items:delete",
-      "job_line_items:upsert",
-      "job_line_item_syncs:upsert",
-    ]);
-    const [del, ins, mark] = db.writes();
-    expect(del.eq).toEqual(["job_id", "job_1"]);
+    expect(db.writes().map((o) => `${o.table}:${o.op}`)).toEqual(["job_line_items:upsert", "job_line_item_syncs:upsert"]);
+    const [ins, mark] = db.writes();
     expect(ins.upsertOpts).toEqual({ onConflict: "job_id,id" });
     expect(mark.rows).toMatchObject({
       job_id: "job_1",
@@ -241,16 +261,30 @@ describe("storeJobLineItems", () => {
   it("marks a job with no line items without inserting anything", async () => {
     const db = fakeDb([]);
     await storeJobLineItems(db.supabase, "job_2", null, []);
-    expect(db.writes().map((o) => `${o.table}:${o.op}`)).toEqual(["job_line_items:delete", "job_line_item_syncs:upsert"]);
+    expect(db.writes().map((o) => `${o.table}:${o.op}`)).toEqual(["job_line_item_syncs:upsert"]);
   });
 
-  it("does not mark the job when storing the items fails, so it stays pending", async () => {
+  it("removes only the job's line items that are no longer in HCP, after the upsert", async () => {
     const db = fakeDb([]);
+    const old = { ...WATER_HEATER, id: "li_old", name: "Old tank" };
+    await storeJobLineItems(db.supabase, "job_1", "v1", [WATER_HEATER, old]);
+    await storeJobLineItems(db.supabase, "job_9", "v1", [old]); // same HCP id on another job
+    await storeJobLineItems(db.supabase, "job_1", "v2", [WATER_HEATER]);
+    expect(db.items.map((i) => `${i.job_id}/${i.id}`).sort()).toEqual(["job_1/li_1", "job_9/li_old"]);
+    const writes = db.itemWrites().slice(-2);
+    expect(writes.map((o) => o.op)).toEqual(["upsert", "delete"]);
+    expect(writes[1]).toMatchObject({ eq: ["job_id", "job_1"], in: ["id", ["li_old"]] });
+  });
+
+  it("keeps the old line items, and doesn't mark the job, when storing the new ones fails", async () => {
+    const db = fakeDb([]);
+    await storeJobLineItems(db.supabase, "job_1", "v1", [WATER_HEATER]);
     db.failOn({ table: "job_line_items", op: "upsert" });
-    await expect(storeJobLineItems(db.supabase, "job_1", null, [WATER_HEATER])).rejects.toThrow(
-      "job_line_items upsert failed for job_1"
-    );
-    expect(db.ops.some((o) => o.table === "job_line_item_syncs")).toBe(false);
+    await expect(
+      storeJobLineItems(db.supabase, "job_1", "v2", [{ ...WATER_HEATER, id: "li_2", name: "New boiler" }])
+    ).rejects.toThrow("job_line_items upsert failed for job_1");
+    expect(db.items.map((i) => i.name)).toEqual(["Navien NPE-240A2 tankless install"]);
+    expect(db.syncs.get("job_1")!.job_updated_at).toBe("v1");
   });
 });
 
@@ -275,6 +309,13 @@ describe("recordLineItemFailure", () => {
     const db = fakeDb([]);
     const job = { id: "job_1", job_updated_at: "v2", failed_for_updated_at: "v1", attempts: 5 };
     expect(await recordLineItemFailure(db.supabase, job, "boom", NOW)).toBe(1);
+  });
+
+  it("never parks a job for the all-404 guard", async () => {
+    const db = fakeDb([]);
+    const job = { id: "job_1", job_updated_at: "v1", failed_for_updated_at: "v1", attempts: MAX_FAILED_ATTEMPTS - 1 };
+    expect(await recordLineItemFailure(db.supabase, job, "404", NOW, { park: false })).toBe(MAX_FAILED_ATTEMPTS - 1);
+    expect(await recordLineItemFailure(db.supabase, job, "500", NOW)).toBe(MAX_FAILED_ATTEMPTS);
   });
 
   it("caps the wait at a day", () => {
@@ -307,6 +348,15 @@ describe("listPendingLineItemJobs", () => {
     const short = fakeDb(all, { maxRows: 400 });
     const rows = await listPendingLineItemJobs(short.supabase);
     expect(new Set(rows.map((r) => r.id)).size).toBe(1500);
+  });
+
+  it("stops after 100 pages, loudly, if the server ignores the range", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const all = Array.from({ length: 1000 }, (_, i) => ({ id: `job_${String(i).padStart(4, "0")}`, updated_at: null }));
+    const db = fakeDb(all, { ignoreRange: true });
+    await listPendingLineItemJobs(db.supabase);
+    expect(db.ops).toHaveLength(100);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining("stopped after 100 pages"));
   });
 });
 
@@ -377,15 +427,66 @@ describe("syncPendingJobLineItems (the cron pass)", () => {
     expect(db.syncs.get("job_new")!.item_count).toBeUndefined();
   });
 
-  it("stops without writing anything, loudly, when every fetch returns 404", async () => {
+  it("stops loudly when every fetch returns 404, backing those jobs off without marking them as having no line items", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const db = fakeDb(jobsList(12));
     const hcp = hcpWith({}, notFound());
     const result = await syncPendingJobLineItems(db.supabase, hcp, { max: 40 });
     expect(result.stoppedEarly).toBe("all_not_found");
     expect(hcp.calls).toHaveLength(5);
-    expect(db.writes()).toEqual([]);
+    expect(db.itemWrites()).toEqual([]);
+    expect(Array.from(db.syncs.values()).every((r) => r.item_count === undefined && r.attempts === 1)).toBe(true);
     expect(errors).toHaveBeenCalledWith(NOT_FOUND_WARNING);
+  });
+
+  it("gets past 5 permanently missing jobs at the head of the queue to the good ones", async () => {
+    let now = Date.parse("2026-12-19T15:00:00Z");
+    const clock = () => now;
+    const missing = jobsList(5, "gone", 12);
+    const good = jobsList(5, "good", 11);
+    const db = fakeDb([...missing, ...good], { clock });
+    const hcp = hcpWith(Object.fromEntries(good.map((g) => [g.id, [WATER_HEATER]])), notFound());
+
+    const first = await syncPendingJobLineItems(db.supabase, hcp, { max: 40, nowMs: clock });
+    expect(first.stoppedEarly).toBe("all_not_found");
+    now += 15 * 60_000 - 1; // next cron run, still inside the 15-minute backoff
+    const second = await syncPendingJobLineItems(db.supabase, hcp, { max: 40, nowMs: clock });
+    expect(second).toMatchObject({ stored: 5, stoppedEarly: null });
+    for (const g of good) expect(db.syncs.get(g.id)).toMatchObject({ item_count: 1 });
+
+    // Once their backoff ends, a run that also fetches a good job vouches for
+    // the 404s, and they are stored as having no line items.
+    db.jobs.push({ id: "good_new", updated_at: "2026-12-30T00:00:00Z" });
+    hcp.items.good_new = [WATER_HEATER];
+    now += 60 * 60_000;
+    await syncPendingJobLineItems(db.supabase, hcp, { max: 40, nowMs: clock });
+    for (const m of missing) expect(db.syncs.get(m.id)).toMatchObject({ item_count: 0 });
+  });
+
+  it("never marks anything as having no line items when the endpoint itself 404s, run after run", async () => {
+    let now = Date.parse("2026-12-19T15:00:00Z");
+    const clock = () => now;
+    const db = fakeDb(jobsList(30), { clock });
+    const hcp = hcpWith({}, notFound());
+    for (let i = 0; i < 20; i++) {
+      await syncPendingJobLineItems(db.supabase, hcp, { max: 40, nowMs: clock });
+      now += 15 * 60_000;
+    }
+    expect(db.itemWrites()).toEqual([]);
+    const rows = Array.from(db.syncs.values());
+    expect(rows.length).toBeGreaterThan(5);
+    expect(rows.every((r) => r.item_count === undefined && (r.attempts as number) < MAX_FAILED_ATTEMPTS)).toBe(true);
+  });
+
+  it("gets a job with no HCP updated_at back after its backoff", async () => {
+    let now = Date.parse("2026-12-19T15:00:00Z");
+    const clock = () => now;
+    const db = fakeDb([{ id: "job_undated", updated_at: null }], { clock });
+    const hcp = hcpWith({ job_undated: new HcpRequestError(500, "boom") });
+    await syncPendingJobLineItems(db.supabase, hcp, { max: 40, nowMs: clock });
+    expect(await listPendingLineItemJobs(db.supabase, { limit: 40 })).toEqual([]);
+    now += 16 * 60_000;
+    expect((await listPendingLineItemJobs(db.supabase, { limit: 40 })).map((j) => j.id)).toEqual(["job_undated"]);
   });
 
   it("stops the run at a rate limit", async () => {
@@ -397,13 +498,15 @@ describe("syncPendingJobLineItems (the cron pass)", () => {
     expect(db.writes()).toEqual([]);
   });
 
-  it("stops at the deadline", async () => {
+  it("stops at the deadline, and doesn't start a fetch with under 2s left", async () => {
     const db = fakeDb(two);
     const hcp = hcpWith({});
     let t = 0;
-    const result = await syncPendingJobLineItems(db.supabase, hcp, { max: 40, deadlineMs: 1000, nowMs: () => (t += 600) });
+    // Deadline at 3.7s; before job_new 2.3s are left, before job_changed 1.6s.
+    const result = await syncPendingJobLineItems(db.supabase, hcp, { max: 40, deadlineMs: 3000, nowMs: () => (t += 700) });
     expect(result.stoppedEarly).toBe("deadline");
     expect(hcp.calls).toEqual(["job_new"]);
+    expect(result.failed).toBe(0);
   });
 
   it("doesn't let 45 always-failing jobs block the others", async () => {
@@ -501,7 +604,7 @@ describe("backfillJobLineItems", () => {
     expect(hcp.calls).toEqual(five.slice(0, 3).map((j) => j.id));
   });
 
-  it("apply: stops without writing anything when the first 5 fetches all return 404", async () => {
+  it("apply: stops when the first 5 fetches all return 404, without marking any job as having no line items", async () => {
     const db = fakeDb(jobsList(20));
     const lines: string[] = [];
     const summary = await backfillJobLineItems(db.supabase, hcpWith({}, notFound()), {
@@ -509,7 +612,8 @@ describe("backfillJobLineItems", () => {
       log: (l) => lines.push(l),
     });
     expect(summary).toMatchObject({ aborted: true, stored: 0 });
-    expect(db.writes()).toEqual([]);
+    expect(db.itemWrites()).toEqual([]);
+    expect(Array.from(db.syncs.values()).every((r) => r.item_count === undefined)).toBe(true);
     expect(lines).toContain(NOT_FOUND_WARNING);
   });
 
