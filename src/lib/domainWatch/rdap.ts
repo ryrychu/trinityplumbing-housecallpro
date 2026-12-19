@@ -2,18 +2,24 @@
 // No account or API key.
 //
 // Only .com and .net are supported, and they go straight to Verisign, the
-// registry that runs them. A 404 counts as "not registered" only when its body
-// is an RDAP error with errorCode 404, i.e. the registry itself saying the name
-// does not exist. (A redirector such as rdap.org also answers 404 for endings
-// it has no registry for, which would read as a false "available".)
+// registry that runs them. A 404 counts as "not registered" only when it is
+// the registry itself saying so: it came from rdap.verisign.com, its
+// Content-Type is application/rdap+json, and its body is either empty or an
+// RDAP error with errorCode 404. Verisign's real not-found reply (checked
+// 2026-12-19, .com and .net) is a 404 with that content type and an EMPTY
+// body. (A redirector such as rdap.org also answers 404 for endings it has no
+// registry for, which would read as a false "available", so it is not used.)
 //
-// Anything else THROWS: a timeout, a 5xx, a 429, a bare 404, a garbled body or
-// a record for another name must never read as "not registered", or the
-// watcher would post a false "available" alert.
+// Anything else THROWS: a timeout, a 5xx, a 429, a 404 from elsewhere or with
+// another content type (an HTML error page from a proxy or CDN), a JSON 404
+// with another errorCode, a garbled body or a record for another name must
+// never read as "not registered", or the watcher would post a false
+// "available" alert.
 //
 // RDAP shows the registry record only. It cannot see registrar auctions,
 // backorders or sale listings.
 const TIMEOUT_MS = 10_000;
+const REGISTRY_HOST = "rdap.verisign.com";
 
 export const SUPPORTED_TLDS = new Set(["com", "net"]);
 
@@ -94,12 +100,34 @@ function eventDate(events: unknown, action: string): string | null {
   return null;
 }
 
-async function isRdapNotFound(res: Response): Promise<boolean> {
+/** Why a 404 is not the registry's not-found reply, or null if it is. */
+async function notFoundProblem(res: Response, requestedUrl: string): Promise<string | null> {
+  // res.url is the final URL after any redirect; empty for a hand-built Response.
+  let host: string;
   try {
-    const body = (await res.json()) as { errorCode?: unknown } | null;
-    return body?.errorCode === 404;
+    host = new URL(res.url || requestedUrl).hostname;
   } catch {
-    return false;
+    return "404 from an unreadable URL";
+  }
+  if (host !== REGISTRY_HOST) return `404 from ${host}, not ${REGISTRY_HOST}`;
+
+  const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/rdap+json") return `404 with content type '${type || "none"}'`;
+
+  let text: string;
+  try {
+    text = await res.text();
+  } catch {
+    return "404 body could not be read";
+  }
+  if (text.trim() === "") return null;
+
+  try {
+    const body = JSON.parse(text) as { errorCode?: unknown } | null;
+    if (body?.errorCode === 404) return null;
+    return `404 with errorCode ${String(body?.errorCode)}`;
+  } catch {
+    return "404 body is not JSON";
   }
 }
 
@@ -121,8 +149,9 @@ export async function lookupDomain(
   }
 
   if (res.status === 404) {
-    if (await isRdapNotFound(res)) return { ...UNREGISTERED };
-    throw new RdapLookupError(domain, "HTTP 404 without an RDAP not-found body");
+    const problem = await notFoundProblem(res, url);
+    if (problem === null) return { ...UNREGISTERED };
+    throw new RdapLookupError(domain, problem);
   }
   if (!res.ok) throw new RdapLookupError(domain, `HTTP ${res.status}`);
 

@@ -155,7 +155,7 @@ describe("runDomainWatch", () => {
     expect(db.rows.get(D)?.changed_at).toBe(NOW.toISOString());
   });
 
-  it("404: posts that it is available to register", async () => {
+  it("Verisign not-found (404, rdap+json, empty body): posts that it is available to register", async () => {
     fetchMock.mockResolvedValue(notFoundResponse());
     const db = fakeSupabase([storedRow({ statuses: ["pending delete"] })]);
 
@@ -200,7 +200,10 @@ describe("runDomainWatch", () => {
     ["a network error", async () => { throw new TypeError("fetch failed"); }],
     ["a 5xx", async () => new Response("upstream down", { status: 503 })],
     ["a 429", async () => new Response("slow down", { status: 429 })],
-    ["a 404 that is not an RDAP not-found", async () => new Response("<html>Not Found</html>", { status: 404 })],
+    [
+      "an HTML 404",
+      async () => new Response("<html>Not Found</html>", { status: 404, headers: { "Content-Type": "text/html" } }),
+    ],
   ])("%s: posts nothing and keeps the previous state", async (_label, impl) => {
     fetchMock.mockImplementation(impl);
     const before = storedRow();

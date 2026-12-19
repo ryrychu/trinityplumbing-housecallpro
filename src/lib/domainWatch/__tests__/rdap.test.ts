@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { lookupDomain, rdapUrl, RdapLookupError } from "../rdap";
-import { rdapDomain, jsonResponse, notFoundResponse, liveRecord20261219 } from "./fixtures";
+import { rdapDomain, jsonResponse, notFoundResponse, notFoundJsonResponse, liveRecord20261219 } from "./fixtures";
 
 function fetchReturning(res: Response | Error) {
   return vi.fn(async () => {
@@ -72,19 +72,49 @@ describe("lookupDomain", () => {
     });
   });
 
-  it("treats an RDAP not-found (404 with errorCode 404) as not registered", async () => {
+  const NOT_REGISTERED = { registered: false, statuses: [], expiresAt: null, registrar: null, lastChangedAt: null };
+
+  it("treats Verisign's real not-found reply (404, rdap+json, empty body) as not registered", async () => {
     const state = await lookupDomain("trinityplumbingandhvac.com", fetchReturning(notFoundResponse()));
-    expect(state).toEqual({ registered: false, statuses: [], expiresAt: null, registrar: null, lastChangedAt: null });
+    expect(state).toEqual(NOT_REGISTERED);
+  });
+
+  it("the same for .net", async () => {
+    expect(await lookupDomain("example.net", fetchReturning(notFoundResponse()))).toEqual(NOT_REGISTERED);
+  });
+
+  it("treats a 404 with an RDAP errorCode 404 body as not registered", async () => {
+    const state = await lookupDomain("trinityplumbingandhvac.com", fetchReturning(notFoundJsonResponse()));
+    expect(state).toEqual(NOT_REGISTERED);
+  });
+
+  it("accepts the rdap+json content type with a charset", async () => {
+    const res = new Response("", { status: 404, headers: { "Content-Type": "application/rdap+json; charset=utf-8" } });
+    expect(await lookupDomain("trinityplumbingandhvac.com", fetchReturning(res))).toEqual(NOT_REGISTERED);
   });
 
   it.each<[string, () => Response]>([
-    ["an empty body", () => new Response("", { status: 404 })],
-    ["an HTML page", () => new Response("<html>Not Found</html>", { status: 404 })],
-    ["JSON without errorCode", () => jsonResponse({ title: "Not Found" }, 404)],
-    ["a different errorCode", () => jsonResponse({ errorCode: 400 }, 404)],
+    ["an HTML page", () => new Response("<html>Not Found</html>", { status: 404, headers: { "Content-Type": "text/html" } })],
+    ["an empty body and no content type", () => new Response(null, { status: 404 })],
+    ["an empty body and text/plain", () => new Response("", { status: 404, headers: { "Content-Type": "text/plain" } })],
+    ["an empty body and plain application/json", () => new Response("", { status: 404, headers: { "Content-Type": "application/json" } })],
+    ["rdap+json without errorCode", () => jsonResponse({ title: "Not Found" }, 404)],
+    ["rdap+json with a different errorCode", () => jsonResponse({ errorCode: 400 }, 404)],
+    [
+      "rdap+json and a body that is not JSON",
+      () => new Response("Not Found", { status: 404, headers: { "Content-Type": "application/rdap+json" } }),
+    ],
   ])("throws on a 404 with %s", async (_label, make) => {
     await expect(lookupDomain("trinityplumbingandhvac.com", fetchReturning(make()))).rejects.toBeInstanceOf(
       RdapLookupError
+    );
+  });
+
+  it("throws on a not-found reply that ended up on another host after a redirect", async () => {
+    const res = notFoundResponse();
+    Object.defineProperty(res, "url", { value: "https://rdap.example.net/domain/trinityplumbingandhvac.com" });
+    await expect(lookupDomain("trinityplumbingandhvac.com", fetchReturning(res))).rejects.toThrow(
+      /404 from rdap\.example\.net/
     );
   });
 

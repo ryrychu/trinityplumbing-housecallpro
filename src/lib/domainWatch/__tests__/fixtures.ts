@@ -101,6 +101,13 @@ export function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+// Verisign's real not-found reply for .com and .net (checked 2026-12-19):
+// 404, Content-Type application/rdap+json, EMPTY body.
 export function notFoundResponse(): Response {
+  return new Response(null, { status: 404, headers: { "Content-Type": "application/rdap+json" } });
+}
+
+// An RDAP error body with errorCode 404, which the RDAP spec allows.
+export function notFoundJsonResponse(): Response {
   return jsonResponse({ errorCode: 404, title: "Not Found" }, 404);
 }
