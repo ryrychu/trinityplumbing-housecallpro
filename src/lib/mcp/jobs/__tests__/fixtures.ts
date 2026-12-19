@@ -74,6 +74,10 @@ export function jobCandidate(over: Partial<JobCandidate> = {}): JobCandidate {
     description: "Commercial Service Call Fee",
     jobType: null,
     customer: { id: "cus_gym", name: "Kay Example", company: "Gymco", tags: [] },
+    tags: [],
+    notes: null,
+    lineItems: [],
+    invoiceItems: [],
     ...over,
   };
 }
@@ -151,6 +155,8 @@ export function stubDeps(over: Partial<JobsDeps> = {}) {
       return SYNCED_AT;
     },
     getSiteTraffic: async () => ({ status: "not_configured", missing: "GA_PROPERTIES is not set" }),
+    listVisitHistory: async () => [],
+    getFollowUpCustomers: async () => [],
     now: () => NOW,
     ...over,
   };

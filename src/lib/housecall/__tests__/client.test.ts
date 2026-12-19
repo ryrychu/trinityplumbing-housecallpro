@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { HousecallClient } from "../client";
+import { HcpRequestError, HousecallClient } from "../client";
 
 const originalFetch = global.fetch;
 
@@ -151,6 +151,59 @@ describe("HousecallClient", () => {
 
       await new HousecallClient().listPaidInvoicesSince(null);
       expect(vi.mocked(global.fetch).mock.calls[0][0]).not.toContain("paid_at_min");
+    });
+  });
+  describe("job line items", () => {
+    it("fetches one job's line items with a 10s timeout, or less if the caller has less time", async () => {
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ url: "/jobs/job_1/line_items", data: [{ id: "li_1", name: "Navien" }] }),
+      });
+      const client = new HousecallClient();
+
+      expect(await client.listJobLineItems("job_1")).toEqual([{ id: "li_1", name: "Navien" }]);
+      expect(vi.mocked(global.fetch).mock.calls[0][0]).toBe("https://api.housecallpro.com/jobs/job_1/line_items");
+      expect(vi.mocked(global.fetch).mock.calls[0][1]).toMatchObject({ signal: expect.any(AbortSignal) });
+      expect(timeout).toHaveBeenLastCalledWith(10_000);
+
+      await client.listJobLineItems("job_1", { timeoutMs: 2_500 });
+      expect(timeout).toHaveBeenLastCalledWith(2_500);
+      await client.listJobLineItems("job_1", { timeoutMs: 60_000 });
+      expect(timeout).toHaveBeenLastCalledWith(10_000);
+      timeout.mockRestore();
+    });
+
+    it("throws an HcpRequestError carrying the status", async () => {
+      global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404, text: async () => "Not found" });
+      const err = await new HousecallClient().listJobLineItems("job_x").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(HcpRequestError);
+      expect((err as HcpRequestError).status).toBe(404);
+    });
+
+    it("lets a timeout surface as an error", async () => {
+      global.fetch = vi.fn().mockRejectedValue(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      await expect(new HousecallClient().listJobLineItems("job_1", { timeoutMs: 1 })).rejects.toThrow("timeout");
+    });
+
+    it("inspect reports the status and keys instead of throwing", async () => {
+      global.fetch = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ url: "/x", data: [{ id: "li_1", name: "Navien", unit_price: 100 }] }),
+        })
+        .mockResolvedValueOnce({ ok: false, status: 404, text: async () => "Not found" });
+      const client = new HousecallClient();
+      expect(await client.inspectJobLineItems("job_1")).toEqual({
+        status: 200,
+        topLevelKeys: ["url", "data"],
+        firstItemKeys: ["id", "name", "unit_price"],
+        items: [{ id: "li_1", name: "Navien", unit_price: 100 }],
+      });
+      expect(await client.inspectJobLineItems("job_2")).toEqual({ status: 404, topLevelKeys: [], firstItemKeys: [], items: [] });
     });
   });
 });

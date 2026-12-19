@@ -32,6 +32,8 @@ import {
 } from "./search";
 import type { Candidates } from "./searchQueries";
 import type { TrafficLookup } from "@/lib/analytics/monthly";
+import { findLapsedLocations, monthsBefore, wholeMonthsBetween, type VisitJob } from "./followUps";
+import type { FollowUpCustomer } from "./followUpQueries";
 
 export interface ScheduleDay {
   dateKey: string;
@@ -52,10 +54,15 @@ export interface JobsDeps {
   getRevenue(): Promise<Revenue>;
   mirrorSyncedAt(resources: MirrorResource[]): Promise<string | null>;
   getSiteTraffic(opts: { unit: "month" | "week"; ago: number; site?: string }): Promise<TrafficLookup>;
+  listVisitHistory(): Promise<VisitJob[]>;
+  getFollowUpCustomers(ids: string[]): Promise<FollowUpCustomer[]>;
   now(): Date;
 }
 
 export const CUSTOMER_MATCH_LIMIT = 25;
+export const FOLLOW_UP_LIMIT = 50;
+const FOLLOW_UP_DEFAULT_MONTHS = 12;
+const FOLLOW_UP_DESCRIPTION_MAX = 200;
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 
@@ -66,7 +73,7 @@ const SOURCE_NOTE =
 // anything; this, the tool descriptions and each result's note are how the
 // connector gets it to check partial matches before answering.
 export const SERVER_INSTRUCTIONS =
-  "Trinity Jobs searches Trinity Plumbing's copy of HouseCall Pro. People ask in plain language by business name or street (\"the jobs at Planet Fitness on Aviation Rd\"), and customers are often filed under an owner or company name instead. Use search_jobs for questions about work at a place, and find_customer for questions about a customer. When a result has unmatchedTerms, tell the user which words didn't match, show what did match, and ask them to confirm before answering. When nothing matches, ask for a street, town, customer name or rough date. Never invent jobs or customers that aren't in a result. For website visitors, where they came from, and calls or bookings from Trinity's marketing sites, use get_site_traffic.";
+  "Trinity Jobs searches Trinity Plumbing's copy of HouseCall Pro. People ask in plain language by business name or street (\"the jobs at Planet Fitness on Aviation Rd\"), and customers are often filed under an owner or company name instead. Use search_jobs for questions about work at a place, and find_customer for questions about a customer. search_jobs also searches every job's line items, invoice line items, tags and notes, so use it for equipment, brands, parts and model numbers (\"which customers have a Navien NPE-240A\") and for anything written on past jobs. When a result has unmatchedTerms, tell the user which words didn't match, show what did match, and ask them to confirm before answering. When nothing matches, ask for a street, town, customer name or rough date. Never invent jobs or customers that aren't in a result. To find customers who are due or overdue for service, missed follow-ups, or who to call to set up recurring maintenance, use list_service_follow_ups (12 months by default; pass months when the user gives another span). For website visitors, where they came from, and calls or bookings from Trinity's marketing sites, use get_site_traffic.";
 
 const TRAFFIC_NOTE =
   "unit says whether period and previousPeriod are calendar months or Mon–Sun weeks, Eastern time. current is the period asked about and previous the one before it. visitors are Google Analytics active users and visits are sessions, per site. changePct compares with previousPeriod and is null when previousPeriod was zero. topSources are GA's default channel groups (label is the plain-English name). phoneClicks, bookingClicks, formRequests and emailClicks count the sites' phone_click, booking_click, generate_lead and email_click events. totals add the sites that loaded, so someone who visited two sites counts on each. A site with status unavailable couldn't be read from Google; say so instead of guessing its numbers.";
@@ -116,6 +123,26 @@ function customerResult(c: CustomerCandidate, m: CustomerMatch) {
     matchedAddresses: m.matchedAddresses,
     matched: m.matched,
   };
+}
+
+const oneLine = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
+
+function followUpNote(months: number, service: string | null, total: number, offset: number, count: number): string {
+  const rule = `Each row is a customer location whose most recent visit was more than ${months} months ago, with no visit since and nothing booked. A visit is any job (install, repair, maintenance, service call) that was completed, or whose scheduled date has passed; a job scheduled ahead or waiting to be scheduled counts as booked. Canceled jobs don't count, and estimates aren't jobs.`;
+  if (total === 0) {
+    return `No customer locations have gone ${months} months without a job${service ? ` where the last job mentions "${service}"` : ""}. ${rule}`;
+  }
+  const parts = [rule, "Before calling, a quick get_customer_history check catches a customer served under another record."];
+  if (count === 0) {
+    parts.push(`There are only ${total}; offset ${offset} is past the end. Use offset 0 to start over.`);
+  } else if (total > FOLLOW_UP_LIMIT || offset > 0) {
+    const next = offset + count;
+    parts.push(
+      `Showing ${offset + 1}-${next} of ${total}, most recent first.` +
+        (next < total ? ` Call again with offset ${next} for the next ones.` : "")
+    );
+  }
+  return parts.join(" ");
 }
 
 function jobResult(j: JobCandidate, matched: Match<JobMatchOn>[]) {
@@ -409,7 +436,7 @@ export function createJobsMcpServer(deps: JobsDeps): McpServer {
     "search_jobs",
     {
       title: "Search jobs",
-      description: `Find jobs by place, business or kind of work: the job's street, town, description or job type, or the customer's name, company or tag. Pass the user's words as they said them. Each job lists which words matched it. Canceled jobs are included and marked Canceled. Returns up to ${JOB_MATCH_LIMIT}, the jobs matching the most words first, then newest first. ${SOURCE_NOTE}`,
+      description: `Find jobs, past or scheduled, by place, business, kind of work, equipment, brand, part or model number. Searches the job's street, town, description, job type, tags, notes and line items, the line items on its invoices, and the customer's name, company or tag. Pass the user's words as they said them; a model number like NPE-240A is searched as its parts (npe, 240a). Each job lists which words matched it and where (e.g. "job line item", "invoice line item", "job note", "job tag"), with the text that matched. Canceled jobs are included and marked Canceled. Returns up to ${JOB_MATCH_LIMIT}, the jobs matching the most words first, then newest first. ${SOURCE_NOTE}`,
       inputSchema: {
         query: z
           .string()
@@ -463,6 +490,90 @@ export function createJobsMcpServer(deps: JobsDeps): McpServer {
         });
       } catch (err) {
         return fail("search_jobs", "Couldn't search jobs just now. Try again in a minute.", err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "list_service_follow_ups",
+    {
+      title: "Service follow-ups",
+      description: `Customers Trinity hasn't been back to: every customer location whose last visit (a completed install, repair, maintenance or service call job, or one whose scheduled date has passed; canceled jobs don't count) was more than ${FOLLOW_UP_DEFAULT_MONTHS} months ago, or the number of months asked for, with no visit since and nothing booked or waiting to be scheduled. Use it to find missed service and maintenance, so someone can call and book them, or set up recurring appointments. Each row has the customer's name, phone, the address, and the last job's date, type, description and status. Most recently lapsed first, ${FOLLOW_UP_LIMIT} at a time: total says how many there are, and nextOffset is the offset for the next ${FOLLOW_UP_LIMIT}. ${SOURCE_NOTE}`,
+      inputSchema: {
+        months: z
+          .number()
+          .int()
+          .min(1)
+          .max(60)
+          .optional()
+          .describe(`Months with no visit, 1 to 60. Defaults to ${FOLLOW_UP_DEFAULT_MONTHS}.`),
+        service: z
+          .string()
+          .trim()
+          .min(1)
+          .max(60)
+          .optional()
+          .describe("Only locations whose last job's type or description contains this text, e.g. 'boiler' or 'water heater'."),
+        offset: z
+          .number()
+          .int()
+          .min(0)
+          .max(10000)
+          .optional()
+          .describe("Skip this many rows, for the next page. Defaults to 0."),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ months, service, offset }) => {
+      const span = months ?? FOLLOW_UP_DEFAULT_MONTHS;
+      const skip = offset ?? 0;
+      const now = deps.now();
+      try {
+        const lapsed = findLapsedLocations(await deps.listVisitHistory(), now, span, service);
+        const page = lapsed.slice(skip, skip + FOLLOW_UP_LIMIT);
+        const ids = Array.from(new Set(page.map((l) => l.customerId)));
+        const customers = new Map(
+          (ids.length > 0 ? await deps.getFollowUpCustomers(ids) : []).map((c) => [c.id, c])
+        );
+        const next = skip + page.length;
+        return await ok(deps, ["jobs", "customers"], {
+          months: span,
+          cutoffDate: localDateKey(monthsBefore(now, span)),
+          service: service ?? null,
+          total: lapsed.length,
+          offset: skip,
+          count: page.length,
+          truncated: next < lapsed.length,
+          ...(next < lapsed.length && { nextOffset: next }),
+          followUps: page.map((l) => {
+            const c = customers.get(l.customerId);
+            const j = l.lastJob;
+            const description = oneLine(j.description);
+            return {
+              customerId: l.customerId,
+              customer: c ? customerName(c) : null,
+              company: c?.company?.trim() || null,
+              phone: c?.phone ?? null,
+              address: formatAddress({ street: l.street, city: l.city }),
+              lastJob: {
+                id: j.id,
+                date: dateOf(l.lastVisit),
+                service: j.jobType?.trim() || j.description?.split("\n")[0]?.trim() || null,
+                description: description
+                  ? description.length > FOLLOW_UP_DESCRIPTION_MAX
+                    ? `${description.slice(0, FOLLOW_UP_DESCRIPTION_MAX - 1).trimEnd()}…`
+                    : description
+                  : null,
+                status: scheduleStatus({ work_status: j.workStatus, raw: { work_timestamps: { on_my_way_at: null } } }),
+              },
+              monthsSinceLastJob: wholeMonthsBetween(new Date(l.lastVisit), now),
+              jobsAtAddress: l.jobCount,
+            };
+          }),
+          note: followUpNote(span, service ?? null, lapsed.length, skip, page.length),
+        });
+      } catch (err) {
+        return fail("list_service_follow_ups", "Couldn't build the follow-up list just now. Try again in a minute.", err);
       }
     }
   );

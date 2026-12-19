@@ -58,6 +58,7 @@ vi.mock("@/lib/housecall/client", () => ({
       listInvoices: vi.fn().mockResolvedValue({ items: [{ id: "i1" }], page: 1, totalPages: 1 }),
       listLeads: vi.fn().mockResolvedValue({ items: [{ id: "lead_1" }], page: 1, totalPages: 1 }),
       listPaidInvoicesSince: listPaidInvoicesSinceMock,
+      listJobLineItems: vi.fn().mockResolvedValue([]),
     };
   }),
 }));
@@ -111,6 +112,14 @@ vi.mock("@/lib/chat/store", () => ({
   deleteExpiredChats: deleteExpiredChatsMock,
 }));
 
+const { syncPendingJobLineItemsMock } = vi.hoisted(() => ({
+  syncPendingJobLineItemsMock: vi.fn(),
+}));
+vi.mock("@/lib/sync/lineItems", () => ({
+  DEFAULT_LINE_ITEMS_MAX_PER_RUN: 40,
+  syncPendingJobLineItems: syncPendingJobLineItemsMock,
+}));
+
 import { GET } from "../route";
 
 function authorizedRequest(): Request {
@@ -136,6 +145,8 @@ describe("GET /api/cron/sync", () => {
     getWeekAheadScheduleMock.mockResolvedValue([]);
     listPaidInvoicesSinceMock.mockResolvedValue({ items: [], page: 1, totalPages: 1 });
     listEstimatesMock.mockResolvedValue({ items: [{ id: "es1" }], page: 1, totalPages: 1 });
+    syncPendingJobLineItemsMock.mockResolvedValue({ pending: 1, stored: 1, items: 2, failed: 0, stoppedEarly: null });
+    delete process.env.LINE_ITEMS_MAX_PER_RUN;
   });
 
   afterEach(() => {
@@ -162,6 +173,39 @@ describe("GET /api/cron/sync", () => {
     expect(fromMock).toHaveBeenCalledWith("estimates");
     expect(fromMock).toHaveBeenCalledWith("invoices");
     expect(fromMock).toHaveBeenCalledWith("leads");
+  });
+
+  it("fetches line items for new or changed jobs, capped per run, and reports it", async () => {
+    const res = await GET(authorizedRequest());
+    expect(res.status).toBe(200);
+    expect(syncPendingJobLineItemsMock).toHaveBeenCalledTimes(1);
+    const [, hcp, opts] = syncPendingJobLineItemsMock.mock.calls[0];
+    expect(typeof hcp.listJobLineItems).toBe("function");
+    expect(opts).toEqual({ max: 40 });
+    expect(await res.json()).toMatchObject({ lineItems: { stored: 1, items: 2 } });
+  });
+
+  it("takes the line item cap from LINE_ITEMS_MAX_PER_RUN, and falls back on a bad value", async () => {
+    process.env.LINE_ITEMS_MAX_PER_RUN = "0";
+    await GET(authorizedRequest());
+    expect(syncPendingJobLineItemsMock.mock.calls[0][2]).toEqual({ max: 0 });
+    process.env.LINE_ITEMS_MAX_PER_RUN = "lots";
+    await GET(authorizedRequest());
+    expect(syncPendingJobLineItemsMock.mock.calls[1][2]).toEqual({ max: 40 });
+  });
+
+  it("keeps syncing when the line item pass fails (e.g. migration 0013 not applied yet)", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    syncPendingJobLineItemsMock.mockRejectedValueOnce(new Error('relation "jobs_pending_line_items" does not exist'));
+    const res = await GET(authorizedRequest());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, lineItems: null });
+    expect(fromMock).toHaveBeenCalledWith("sync_cursors");
+    expect(errSpy).toHaveBeenCalledWith(
+      "[cron] job line items pass failed:",
+      'relation "jobs_pending_line_items" does not exist'
+    );
+    errSpy.mockRestore();
   });
 
   // Invoices have no `updated_at` in the HCP payload, so their cursor can never

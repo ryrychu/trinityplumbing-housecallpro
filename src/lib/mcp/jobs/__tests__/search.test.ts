@@ -28,6 +28,10 @@ function job(over: Partial<JobCandidate> = {}): JobCandidate {
     description: "Replace toilet flange",
     jobType: null,
     customer: { id: "cus_gym", name: "Kay Example", company: "Gymco", tags: [] },
+    tags: [],
+    notes: null,
+    lineItems: [],
+    invoiceItems: [],
     ...over,
   };
 }
@@ -131,6 +135,39 @@ describe("matchJob", () => {
 
   it("returns nothing for a row that only matched a JSON key in the database", () => {
     expect(matchJob(job(), ["name"])).toEqual([]);
+  });
+
+  it("matches job tags, notes, job line items and invoice line items, with the text that matched", () => {
+    const j = job({
+      tags: ["homeserve"],
+      notes:
+        "Gate code 4411, dog in the yard. Customer asked for a reminder before next fall: annual boiler service is due in October, see invoice.",
+      lineItems: [
+        { name: "Service call", description: null },
+        { name: "Navien NPE-240A2 tankless water heater", description: "Install, vent and gas line" },
+      ],
+      invoiceItems: [{ name: "Labor", description: "Flushed the Navien heat exchanger" }],
+    });
+    expect(matchJob(j, ["homeserve", "boiler", "npe", "flushed"])).toEqual([
+      { term: "homeserve", on: "job tag", text: "homeserve" },
+      { term: "boiler", on: "job note", text: "…Customer asked for a reminder before next fall: annual boiler service is due in October, see invoice." },
+      { term: "npe", on: "job line item", text: "Navien NPE-240A2 tankless water heater: Install, vent and gas line" },
+      { term: "flushed", on: "invoice line item", text: "Labor: Flushed the Navien heat exchanger" },
+    ]);
+  });
+
+  it("reports one match per field even when several line items contain the word", () => {
+    const j = job({
+      lineItems: [
+        { name: "Navien boiler", description: null },
+        { name: "Navien condensate pump", description: null },
+      ],
+      invoiceItems: [{ name: "Navien boiler", description: null }],
+    });
+    expect(matchJob(j, ["navien"])).toEqual([
+      { term: "navien", on: "job line item", text: "Navien boiler" },
+      { term: "navien", on: "invoice line item", text: "Navien boiler" },
+    ]);
   });
 });
 

@@ -278,7 +278,7 @@ describe("get_money_summary", () => {
     expect(text(res)).not.toMatch(/Pat Example/);
   });
 
-  it("registers exactly the seven tools", async () => {
+  it("registers exactly the eight tools", async () => {
     const client = await connect(stubDeps().deps);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
@@ -288,8 +288,18 @@ describe("get_money_summary", () => {
       "get_money_summary",
       "get_schedule",
       "get_site_traffic",
+      "list_service_follow_ups",
       "search_jobs",
     ]);
+  });
+
+  // ChatGPT has an open compatibility problem with these JSON Schema keywords.
+  it("keeps every input schema plain: no anyOf, oneOf or exclusiveMinimum", async () => {
+    const client = await connect(stubDeps().deps);
+    const { tools } = await client.listTools();
+    for (const t of tools) {
+      expect(JSON.stringify(t.inputSchema)).not.toMatch(/anyOf|oneOf|allOf|exclusiveMinimum|exclusiveMaximum/);
+    }
   });
 });
 
@@ -534,6 +544,197 @@ describe("search_jobs", () => {
   });
 });
 
+describe("search_jobs: history fields", () => {
+  it("finds jobs by line items, invoice items, tags and notes and says which field matched", async () => {
+    const { deps } = stubDeps({
+      findJobCandidates: async () => ({
+        candidates: [
+          jobCandidate({
+            id: "job_inv",
+            scheduledStart: "2025-02-01T15:00:00Z",
+            invoiceItems: [{ name: "Navien NPE-240A2", description: "Tankless water heater" }],
+          }),
+          jobCandidate({
+            id: "job_li",
+            scheduledStart: "2026-02-01T15:00:00Z",
+            lineItems: [{ name: "Navien NPE-240A2", description: null }],
+            tags: ["homeserve"],
+            notes: "Navien warranty registered",
+          }),
+        ],
+        capped: false,
+      }),
+    });
+    const client = await connect(deps);
+    const body = JSON.parse(text(await client.callTool({ name: "search_jobs", arguments: { query: "navien npe-240a2" } })));
+    expect(body.terms).toEqual(["navien", "npe", "240a2"]);
+    expect(body.jobs.map((j: { id: string }) => j.id)).toEqual(["job_li", "job_inv"]);
+    expect(body.jobs[0].matched).toEqual([
+      { term: "navien", on: "job note", text: "Navien warranty registered" },
+      { term: "navien", on: "job line item", text: "Navien NPE-240A2" },
+      { term: "npe", on: "job line item", text: "Navien NPE-240A2" },
+      { term: "240a2", on: "job line item", text: "Navien NPE-240A2" },
+    ]);
+    expect(body.jobs[1].matched).toEqual([
+      { term: "navien", on: "invoice line item", text: "Navien NPE-240A2: Tankless water heater" },
+      { term: "npe", on: "invoice line item", text: "Navien NPE-240A2: Tankless water heater" },
+      { term: "240a2", on: "invoice line item", text: "Navien NPE-240A2: Tankless water heater" },
+    ]);
+  });
+
+  it("describes the new searchable fields to ChatGPT", async () => {
+    const client = await connect(stubDeps().deps);
+    const { tools } = await client.listTools();
+    const description = tools.find((t) => t.name === "search_jobs")!.description!;
+    for (const field of ["line items", "invoice", "tags", "notes", "model"]) expect(description).toContain(field);
+  });
+});
+
+describe("list_service_follow_ups", () => {
+  // NOW is 2026-11-17. Synthetic customers and jobs.
+  const visits = [
+    { id: "job_a", customerId: "cus_a", scheduledStart: "2025-09-10T14:00:00Z", workStatus: "complete rated", street: "12 Elm St", city: "Averill Park", jobType: "Boiler Maintenance", description: "Annual boiler service\nCleaned burners" },
+    { id: "job_b_old", customerId: "cus_b", scheduledStart: "2024-03-01T14:00:00Z", workStatus: "complete unrated", street: "5 Oak Ave", city: "Troy", jobType: null, description: "Water heater install" },
+    { id: "job_b_new", customerId: "cus_b", scheduledStart: "2026-06-01T14:00:00Z", workStatus: "complete rated", street: "5 Oak Ave", city: "Troy", jobType: "Drain Cleaning", description: null },
+    { id: "job_c", customerId: "cus_c", scheduledStart: "2023-01-15T14:00:00Z", workStatus: "complete rated", street: "9 Pine Rd", city: "Albany", jobType: "Water Heater Repair", description: null },
+  ].map((v) => ({ completedAt: null, createdAt: null, ...v }));
+
+  const customers = [
+    { id: "cus_a", firstName: "Pat", lastName: "Example", company: null, phone: "5185550142" },
+    { id: "cus_c", firstName: null, lastName: null, company: "Example Deli", phone: null },
+  ];
+
+  function deps(over: Partial<JobsDeps> = {}) {
+    const requested: string[][] = [];
+    const stub = stubDeps({
+      listVisitHistory: async () => visits,
+      getFollowUpCustomers: async (ids) => {
+        requested.push(ids);
+        return customers.filter((c) => ids.includes(c.id));
+      },
+      ...over,
+    });
+    return { ...stub, requested };
+  }
+
+  it("lists locations with no visit in the last 12 months, newest first, with what Ella needs to call", async () => {
+    const { deps: d, freshnessCalls, requested } = deps();
+    const client = await connect(d);
+    const body = JSON.parse(text(await client.callTool({ name: "list_service_follow_ups", arguments: {} })));
+
+    expect(body).toMatchObject({ months: 12, cutoffDate: "2025-11-17", total: 2, count: 2, offset: 0, truncated: false, dataAsOf: SYNCED_AT });
+    expect(body.followUps).toEqual([
+      {
+        customerId: "cus_a",
+        customer: "Pat Example",
+        company: null,
+        phone: "5185550142",
+        address: "12 Elm St, Averill Park",
+        lastJob: {
+          id: "job_a",
+          date: "2025-09-10",
+          service: "Boiler Maintenance",
+          description: "Annual boiler service Cleaned burners",
+          status: "Completed",
+        },
+        monthsSinceLastJob: 14,
+        jobsAtAddress: 1,
+      },
+      {
+        customerId: "cus_c",
+        customer: "Example Deli",
+        company: "Example Deli",
+        phone: null,
+        address: "9 Pine Rd, Albany",
+        lastJob: { id: "job_c", date: "2023-01-15", service: "Water Heater Repair", description: null, status: "Completed" },
+        monthsSinceLastJob: 46,
+        jobsAtAddress: 1,
+      },
+    ]);
+    // cus_b had a later visit (June 2026), so it isn't listed or looked up.
+    expect(requested).toEqual([["cus_a", "cus_c"]]);
+    expect(freshnessCalls).toEqual([["jobs", "customers"]]);
+    expect(body.note).toContain("Canceled jobs don't count");
+  });
+
+  it("uses the months asked for", async () => {
+    const client = await connect(deps().deps);
+    const body = JSON.parse(text(await client.callTool({ name: "list_service_follow_ups", arguments: { months: 36 } })));
+    expect(body.months).toBe(36);
+    expect(body.followUps.map((f: { customerId: string }) => f.customerId)).toEqual(["cus_c"]);
+  });
+
+  it("narrows to a kind of work on the last job", async () => {
+    const client = await connect(deps().deps);
+    const body = JSON.parse(
+      text(await client.callTool({ name: "list_service_follow_ups", arguments: { service: "water heater" } }))
+    );
+    expect(body.followUps.map((f: { customerId: string }) => f.customerId)).toEqual(["cus_c"]);
+    expect(body.service).toBe("water heater");
+  });
+
+  it("caps the list, says so, and pages with offset", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      ...visits[0],
+      id: `job_${i}`,
+      customerId: `cus_${String(i).padStart(2, "0")}`,
+      scheduledStart: new Date(Date.UTC(2024, 0, 1 + i, 14)).toISOString(),
+    }));
+    const { deps: d, requested } = deps({ listVisitHistory: async () => many });
+    const client = await connect(d);
+
+    const first = JSON.parse(text(await client.callTool({ name: "list_service_follow_ups", arguments: {} })));
+    expect(first).toMatchObject({ total: 60, count: 50, offset: 0, truncated: true, nextOffset: 50 });
+    expect(first.followUps[0].customerId).toBe("cus_59");
+    expect(first.note).toContain("Showing 1-50 of 60");
+    expect(first.note).toContain("offset 50");
+    expect(requested[0]).toHaveLength(50);
+
+    const second = JSON.parse(text(await client.callTool({ name: "list_service_follow_ups", arguments: { offset: 50 } })));
+    expect(second).toMatchObject({ total: 60, count: 10, offset: 50, truncated: false });
+    expect(second.nextOffset).toBeUndefined();
+    expect(second.followUps.at(-1).customerId).toBe("cus_00");
+  });
+
+  it("says when nobody is due", async () => {
+    const client = await connect(deps({ listVisitHistory: async () => [] }).deps);
+    const body = JSON.parse(text(await client.callTool({ name: "list_service_follow_ups", arguments: {} })));
+    expect(body).toMatchObject({ total: 0, count: 0, followUps: [] });
+    expect(body.note).toContain("No customer locations");
+  });
+
+  it("refuses months outside 1 to 60 without querying", async () => {
+    let queried = false;
+    const client = await connect(
+      deps({
+        listVisitHistory: async () => {
+          queried = true;
+          return [];
+        },
+      }).deps
+    );
+    const res = await client
+      .callTool({ name: "list_service_follow_ups", arguments: { months: 0 } })
+      .catch(() => ({ isError: true }));
+    expect((res as { isError?: boolean }).isError).toBe(true);
+    expect(queried).toBe(false);
+  });
+
+  it("hides the raw error when the query fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = await connect(
+      deps({
+        listVisitHistory: async () => {
+          throw new Error("follow-up query failed: Pat Example");
+        },
+      }).deps
+    );
+    const res = await client.callTool({ name: "list_service_follow_ups", arguments: {} });
+    expect(res.isError).toBe(true);
+    expect(text(res)).toBe("Couldn't build the follow-up list just now. Try again in a minute.");
+  });
+});
+
 describe("server instructions", () => {
   it("tells ChatGPT to confirm partial matches with the user", async () => {
     const client = await connect(stubDeps().deps);
@@ -544,5 +745,10 @@ describe("server instructions", () => {
 
   it("points website traffic questions at get_site_traffic", () => {
     expect(SERVER_INSTRUCTIONS).toContain("get_site_traffic");
+  });
+
+  it("points equipment and history questions at search_jobs and missed service at list_service_follow_ups", () => {
+    expect(SERVER_INSTRUCTIONS).toContain("list_service_follow_ups");
+    expect(SERVER_INSTRUCTIONS).toMatch(/model/);
   });
 });

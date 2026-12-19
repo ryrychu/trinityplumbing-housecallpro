@@ -6,6 +6,11 @@ import { buildGeocodeTargets } from "@/lib/sync/geocodeSpecs";
 import { enrichRowsWithGeocode, type GeocodeBudget } from "@/lib/geo/geocode";
 import { syncResourceIncremental, type IncrementalResult } from "@/lib/sync/incremental";
 import { type RehostBudget } from "@/lib/sync/attachments";
+import {
+  DEFAULT_LINE_ITEMS_MAX_PER_RUN,
+  syncPendingJobLineItems,
+  type LineItemPassResult,
+} from "@/lib/sync/lineItems";
 import { notifyPaidInvoices, notifyApprovedEstimates } from "@/lib/notifications/dispatch";
 import { claim } from "@/lib/notifications/dedupe";
 import { runDeclinedMonthlyReportPass, runDeclinedReportPass } from "@/lib/declined/declined";
@@ -231,6 +236,23 @@ export async function GET(req: Request) {
     ),
     await syncResourceIncremental(supabase, "leads", (p) => hcp.listLeads(p), mapLead, budget, cursors.get("leads") ?? null),
   ];
+
+  // Job line items, for the Trinity Jobs search (migration 0013). HCP serves
+  // them only per job (GET /jobs/{id}/line_items), so this fetches just the
+  // jobs that are new or changed since their line items were last stored —
+  // usually the few the jobs sync above just touched — capped per run, with a
+  // 60s deadline inside. Each fetch is one HCP call. The ~3k-job history is
+  // filled once by scripts/backfill-job-line-items.mts; if that never runs,
+  // this cap works through it a batch per run. Its own try/catch, like every
+  // other add-on pass: until 0013 is applied it logs and the sync carries on.
+  let lineItems: LineItemPassResult | null = null;
+  try {
+    const configured = Number(process.env.LINE_ITEMS_MAX_PER_RUN ?? DEFAULT_LINE_ITEMS_MAX_PER_RUN);
+    const max = Number.isFinite(configured) && configured >= 0 ? Math.floor(configured) : DEFAULT_LINE_ITEMS_MAX_PER_RUN;
+    lineItems = await syncPendingJobLineItems(supabase, hcp, { max });
+  } catch (err) {
+    console.error("[cron] job line items pass failed:", err instanceof Error ? err.message : String(err));
+  }
 
   // Marker row only — `last_updated_at` stays null, exactly like `invoices`.
   // What gates the next full pass is `synced_at`, which the shared cursor
@@ -479,6 +501,7 @@ export async function GET(req: Request) {
       ...(forced ? { forcedDigest: forced } : {}),
       geocodeBudgetRemaining: budget.remaining,
       invoicesReconciled: shouldReconcileInvoices,
+      lineItems,
       resources: Object.fromEntries(results.map((r) => [r.resource, { upserted: r.upserted, pages: r.pagesFetched }])),
     },
     { status: 200 }

@@ -6,6 +6,7 @@ import { listOpenEstimates, listUnpaidInvoices } from "@/lib/mobile/money";
 import { mirrorSyncedAt } from "@/lib/mobile/mirrorFreshness";
 import { getDashboardSnapshot, getScheduleDays } from "@/lib/dashboard/queries";
 import { findCustomerCandidates, findJobCandidates } from "./searchQueries";
+import { getFollowUpCustomers, listVisitHistory } from "./followUpQueries";
 import { lookupTraffic } from "@/lib/analytics/monthly";
 import type { JobsDeps } from "./server";
 
@@ -21,6 +22,8 @@ export function liveJobsDeps(): JobsDeps {
     getRevenue: () => getDashboardSnapshot(),
     mirrorSyncedAt,
     getSiteTraffic: (opts) => lookupTraffic(new Date(), opts),
+    listVisitHistory,
+    getFollowUpCustomers,
     now: () => new Date(),
   };
 }
