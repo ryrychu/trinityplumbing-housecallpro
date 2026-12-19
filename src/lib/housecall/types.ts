@@ -6,7 +6,7 @@ export interface HcpCustomer {
   email?: string;
   mobile_number?: string;
   notes?: string;
-  tags?: Array<{ id: string; name: string }>;
+  tags?: Array<{ id: string; name: string } | string>;
   attachments?: Array<{ id: string; url: string; content_type?: string; file_name?: string }>;
   updated_at?: string; // ISO; drives incremental cursor sync
   addresses?: Array<{
@@ -32,7 +32,9 @@ export interface HcpJob {
   customer?: { id: string };
   assigned_employees?: Array<{ id: string }>;
   work_status?: string;
-  tags?: Array<{ id: string; name: string }>;
+  // The OpenAPI spec says plain strings; the sync has always read objects with
+  // a name. mapJob accepts either.
+  tags?: Array<{ id: string; name: string } | string>;
   schedule?: { scheduled_start?: string; scheduled_end?: string };
   total_amount?: number; // cents
   updated_at?: string; // ISO; drives incremental cursor sync
@@ -109,6 +111,24 @@ export interface HcpLead {
   lead_source?: string;
   created_at?: string;
   updated_at?: string; // ISO; drives incremental cursor sync
+}
+
+// GET /jobs/{job_id}/line_items, per housecall.v1.yaml (LineItemResponse).
+// Not yet seen from the live account; every field is treated as optional.
+export interface HcpLineItem {
+  id?: string;
+  name?: string | null;
+  description?: string | null;
+  unit_price?: number | null; // cents, HCP's money convention
+  unit_cost?: number | null;
+  unit_of_measure?: string | null;
+  quantity?: number | null;
+  kind?: string | null;
+  taxable?: boolean | null;
+  amount?: number | null;
+  order_index?: number | null;
+  service_item_id?: string | null;
+  service_item_type?: string | null;
 }
 
 export interface HcpListResponse {

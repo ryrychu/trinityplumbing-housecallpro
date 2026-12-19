@@ -9,9 +9,19 @@
 //   - List envelope: { <resource>: [...], page, total_pages }
 // If the live check finds different values, update BASE_URL and the request()
 // method below; the rest of the codebase depends only on this file's interface.
-import { HcpCustomer, HcpEmployee, HcpJob, HcpEstimate, HcpInvoice, HcpLead } from "./types";
+import { HcpCustomer, HcpEmployee, HcpJob, HcpEstimate, HcpInvoice, HcpLead, HcpLineItem } from "./types";
 
 const BASE_URL = "https://api.housecallpro.com";
+
+export class HcpRequestError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = "HcpRequestError";
+  }
+}
 
 interface ListResult<T> {
   items: T[];
@@ -90,6 +100,24 @@ export class HousecallClient {
 
   listLeads(page = 1) {
     return this.request<HcpLead>("/leads", "leads", page, true);
+  }
+
+  // One job's line items: GET /jobs/{job_id}/line_items. One API call per job,
+  // so the cron only asks for jobs that are new or changed since their line
+  // items were last fetched (src/lib/sync/lineItems.ts). The spec returns
+  // { url, data: [...] } with no paging. Throws HcpRequestError so a caller can
+  // tell a deleted job (404) or a rate limit (429) from other failures.
+  async listJobLineItems(jobId: string): Promise<HcpLineItem[]> {
+    const path = `/jobs/${encodeURIComponent(jobId)}/line_items`;
+    const res = await fetch(`${BASE_URL}${path}`, {
+      headers: { Authorization: `Bearer ${this.apiKey}`, Accept: "application/json" },
+    });
+    if (!res.ok) {
+      throw new HcpRequestError(res.status, `Housecall Pro API error ${res.status} on ${path}: ${await res.text()}`);
+    }
+    const json = await res.json();
+    const items = json?.data ?? json?.line_items ?? [];
+    return Array.isArray(items) ? (items as HcpLineItem[]) : [];
   }
 
   // Targeted paid-invoice poll (spec: "Targeted invoice polling"). The generic

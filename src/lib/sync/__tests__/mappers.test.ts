@@ -152,6 +152,25 @@ describe("mapJob tags/notes", () => {
     expect(row.notes).toBeNull();
   });
 
+  // housecall.v1.yaml types job tags as plain strings, unlike the objects the
+  // sync was built against. Either shape must fill the tags column.
+  it("accepts tags as plain strings and drops blanks", () => {
+    const row = mapJob({ id: "j3", tags: ["Emergency", " HomeServe ", ""] });
+    expect(row.tags).toEqual(["emergency", "homeserve"]);
+    expect(row.is_emergency).toBe(true);
+  });
+
+  it("skips empty notes when joining", () => {
+    const row = mapJob({
+      id: "j4",
+      notes: [
+        { id: "n1", content: "", created_at: "2026-07-01T00:00:00Z" },
+        { id: "n2", content: "Replaced PRV", created_at: "2026-07-02T00:00:00Z" },
+      ],
+    });
+    expect(row.notes).toBe("Replaced PRV");
+  });
+
   // Trinity's staff were told the emergency/commercial tags are typed by hand
   // and that capitalization does not matter. A trailing space is the same class
   // of slip, and dropping the tag would undercount the dashboard with no

@@ -1,5 +1,15 @@
 import { HcpCustomer, HcpJob, HcpEstimate, HcpInvoice, HcpLead } from "@/lib/housecall/types";
 
+// HCP's OpenAPI spec types tags as plain strings; the live payloads this sync
+// was built against carry { id, name } objects. Accept both, so a change of
+// shape can't silently blank every tag (and the emergency/commercial flags
+// and the jobs search that read them). Trimmed and lowercased; blanks dropped.
+export function tagNames(tags: Array<{ name?: string | null } | string | null> | undefined): string[] {
+  return (tags ?? [])
+    .map((t) => (typeof t === "string" ? t : (t?.name ?? "")).trim().toLowerCase())
+    .filter((t) => t.length > 0);
+}
+
 export function mapCustomer(c: HcpCustomer) {
   const address = c.addresses?.[0];
   return {
@@ -16,7 +26,7 @@ export function mapCustomer(c: HcpCustomer) {
     zip: address?.zip ?? null,
     lat: address?.latitude ?? null,
     lng: address?.longitude ?? null,
-    tags: (c.tags ?? []).map((t) => (t.name ?? "").trim().toLowerCase()),
+    tags: tagNames(c.tags),
     notes: c.notes ?? null,
     raw: c,
     updated_at: new Date().toISOString(),
@@ -40,21 +50,21 @@ export function mapJob(j: HcpJob) {
   // capitalization does not matter — a trailing space is the same class of
   // slip, and silently dropping the tag would make the dashboard undercount
   // with no visible cause.
-  const tagNames = (j.tags ?? []).map((t) => (t.name ?? "").trim().toLowerCase());
+  const tags = tagNames(j.tags);
   return {
     id: j.id,
     customer_id: j.customer?.id ?? null,
     technician_id: j.assigned_employees?.[0]?.id ?? null,
     work_status: j.work_status ?? null,
-    is_emergency: tagNames.includes("emergency"),
-    is_commercial: tagNames.includes("commercial"),
+    is_emergency: tags.includes("emergency"),
+    is_commercial: tags.includes("commercial"),
     scheduled_start: j.schedule?.scheduled_start ?? null,
     scheduled_end: j.schedule?.scheduled_end ?? null,
     total_amount_cents: j.total_amount ?? null,
     service_address_lat: j.address?.latitude ?? null,
     service_address_lng: j.address?.longitude ?? null,
-    tags: tagNames,
-    notes: (j.notes ?? []).map((n) => n.content).join("\n") || null,
+    tags,
+    notes: (j.notes ?? []).map((n) => n?.content ?? "").filter(Boolean).join("\n") || null,
     raw: j,
     updated_at: new Date().toISOString(),
   };
