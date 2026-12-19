@@ -220,6 +220,9 @@ describe("what a draft must be", () => {
     ["another list", () => { fake.detail.segment_id = "seg_everyone"; }, /isn't addressed/],
     ["no subject", () => { fake.detail.subject = " "; }, /no subject/],
     ["no unsubscribe link", () => { fake.detail.html = "<p>Hi</p>"; }, /no unsubscribe link/],
+    // Resend only fills in the triple-brace form; anything else mails a dead link.
+    ["a two-brace unsubscribe link", () => { fake.detail.html = '<a href="{{RESEND_UNSUBSCRIBE_URL}}">Unsubscribe</a>'; }, /no unsubscribe link/],
+    ["the placeholder name without braces", () => { fake.detail.html = "<p>RESEND_UNSUBSCRIBE_URL</p>"; }, /no unsubscribe link/],
     ["no one to send to", () => { fake.contacts = [{ id: "c3", unsubscribed: true }]; }, /empty/],
     ["Resend unavailable", () => { fake.listStatus = 500; }, /couldn't reach/],
   ];

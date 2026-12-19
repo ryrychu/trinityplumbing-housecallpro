@@ -86,8 +86,13 @@ async function loadPlan(now: Date): Promise<Plan> {
     if (!broadcast.subject?.trim()) {
       return { ok: false, text: `The ${issue} draft has no subject. Nothing was sent.` };
     }
-    if (!broadcast.html?.includes("RESEND_UNSUBSCRIBE_URL")) {
-      return { ok: false, text: `The ${issue} draft has no unsubscribe link. Nothing was sent.` };
+    // Resend fills in only the triple-brace form; "{{RESEND_UNSUBSCRIBE_URL}}"
+    // would go out as a dead link, so match the exact placeholder.
+    if (!broadcast.html?.includes("{{{RESEND_UNSUBSCRIBE_URL}}}")) {
+      return {
+        ok: false,
+        text: `The ${issue} draft has no unsubscribe link. It needs {{{RESEND_UNSUBSCRIBE_URL}}} exactly, with three braces. Nothing was sent.`,
+      };
     }
 
     const recipients = await countSubscribedContacts(config);
