@@ -4,7 +4,7 @@
 // See src/lib/domainWatch/watch.ts.
 import { NextResponse } from "next/server";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
-import { runDomainWatch } from "@/lib/domainWatch/watch";
+import { isFailure, runDomainWatch } from "@/lib/domainWatch/watch";
 
 export const dynamic = "force-dynamic";
 // Each lookup has its own 10s timeout and runs one after another, so a long
@@ -21,6 +21,16 @@ export async function GET(req: Request) {
 
   try {
     const domains = await runDomainWatch(getSupabaseServerClient(), new Date());
+    // A failed lookup or Slack post answers 502 so it shows as a failed cron
+    // run in Vercel's logs. Nothing retries it; tomorrow's run tries again.
+    const failed = domains.filter((d) => isFailure(d.outcome));
+    if (failed.length > 0) {
+      console.error(
+        "[domain-watch] failed:",
+        failed.map((d) => `${d.domain} ${d.outcome}`).join(", ")
+      );
+      return NextResponse.json({ ok: false, domains }, { status: 502 });
+    }
     return NextResponse.json({ ok: true, domains }, { status: 200 });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

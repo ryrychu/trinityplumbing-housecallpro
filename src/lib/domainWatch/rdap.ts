@@ -1,17 +1,21 @@
 // Domain registration status from RDAP, the free public successor to WHOIS.
 // No account or API key.
 //
-// .com and .net go straight to Verisign, the registry that runs them, so a 404
-// there is the registry itself saying the name is not registered. Other
-// endings go through rdap.org, which redirects to the right registry; its 404
-// is trusted the same way, which is only as good as rdap.org's registry list.
+// Only .com and .net are supported, and they go straight to Verisign, the
+// registry that runs them. A 404 counts as "not registered" only when its body
+// is an RDAP error with errorCode 404, i.e. the registry itself saying the name
+// does not exist. (A redirector such as rdap.org also answers 404 for endings
+// it has no registry for, which would read as a false "available".)
 //
-// Anything other than a clean 200 domain answer or a 404 THROWS: a timeout, a
-// 5xx, a 429 or a garbled body must never read as "not registered", or the
+// Anything else THROWS: a timeout, a 5xx, a 429, a bare 404, a garbled body or
+// a record for another name must never read as "not registered", or the
 // watcher would post a false "available" alert.
+//
+// RDAP shows the registry record only. It cannot see registrar auctions,
+// backorders or sale listings.
 const TIMEOUT_MS = 10_000;
 
-const VERISIGN_TLDS = new Set(["com", "net"]);
+export const SUPPORTED_TLDS = new Set(["com", "net"]);
 
 export type DomainState = {
   registered: boolean;
@@ -20,6 +24,19 @@ export type DomainState = {
   /** ISO 8601, or null when the registry gives no expiration event. */
   expiresAt: string | null;
   registrar: string | null;
+  /**
+   * The registry's "last changed" event, ISO 8601: when the registrar last
+   * edited the record. Not "last update of RDAP database", which moves daily.
+   */
+  lastChangedAt: string | null;
+};
+
+export const UNREGISTERED: DomainState = {
+  registered: false,
+  statuses: [],
+  expiresAt: null,
+  registrar: null,
+  lastChangedAt: null,
 };
 
 export class RdapLookupError extends Error {
@@ -29,11 +46,14 @@ export class RdapLookupError extends Error {
   }
 }
 
+export function tldOf(domain: string): string {
+  return domain.slice(domain.lastIndexOf(".") + 1);
+}
+
 export function rdapUrl(domain: string): string {
-  const tld = domain.slice(domain.lastIndexOf(".") + 1);
-  return VERISIGN_TLDS.has(tld)
-    ? `https://rdap.verisign.com/${tld}/v1/domain/${domain}`
-    : `https://rdap.org/domain/${domain}`;
+  const tld = tldOf(domain);
+  if (!SUPPORTED_TLDS.has(tld)) throw new RdapLookupError(domain, `.${tld} is not supported (only .com and .net)`);
+  return `https://rdap.verisign.com/${tld}/v1/domain/${domain}`;
 }
 
 type RdapEntity = {
@@ -63,10 +83,10 @@ function registrarName(entities: unknown): string | null {
   return null;
 }
 
-function expirationDate(events: unknown): string | null {
+function eventDate(events: unknown, action: string): string | null {
   if (!Array.isArray(events)) return null;
   for (const ev of events) {
-    if (ev?.eventAction === "expiration" && typeof ev.eventDate === "string") {
+    if (ev?.eventAction === action && typeof ev.eventDate === "string") {
       const ms = Date.parse(ev.eventDate);
       if (!Number.isNaN(ms)) return new Date(ms).toISOString();
     }
@@ -74,13 +94,24 @@ function expirationDate(events: unknown): string | null {
   return null;
 }
 
+async function isRdapNotFound(res: Response): Promise<boolean> {
+  try {
+    const body = (await res.json()) as { errorCode?: unknown } | null;
+    return body?.errorCode === 404;
+  } catch {
+    return false;
+  }
+}
+
 export async function lookupDomain(
   domain: string,
   fetchImpl: typeof fetch = fetch
 ): Promise<DomainState> {
+  const url = rdapUrl(domain);
+
   let res: Response;
   try {
-    res = await fetchImpl(rdapUrl(domain), {
+    res = await fetchImpl(url, {
       headers: { Accept: "application/rdap+json, application/json" },
       redirect: "follow",
       signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -90,7 +121,8 @@ export async function lookupDomain(
   }
 
   if (res.status === 404) {
-    return { registered: false, statuses: [], expiresAt: null, registrar: null };
+    if (await isRdapNotFound(res)) return { ...UNREGISTERED };
+    throw new RdapLookupError(domain, "HTTP 404 without an RDAP not-found body");
   }
   if (!res.ok) throw new RdapLookupError(domain, `HTTP ${res.status}`);
 
@@ -119,7 +151,8 @@ export async function lookupDomain(
   return {
     registered: true,
     statuses,
-    expiresAt: expirationDate(body.events),
+    expiresAt: eventDate(body.events, "expiration"),
     registrar: registrarName(body.entities),
+    lastChangedAt: eventDate(body.events, "last changed"),
   };
 }

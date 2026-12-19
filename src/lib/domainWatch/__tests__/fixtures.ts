@@ -6,11 +6,12 @@ export function rdapDomain(opts: {
   status?: string[];
   expiration?: string | null;
   registrar?: string | null;
+  lastChanged?: string;
 } = {}) {
   const name = (opts.name ?? "trinityplumbingandhvac.com").toUpperCase();
   const events: Array<{ eventAction: string; eventDate: string }> = [
     { eventAction: "registration", eventDate: "2019-01-05T18:22:10Z" },
-    { eventAction: "last changed", eventDate: "2026-01-06T09:00:00Z" },
+    { eventAction: "last changed", eventDate: opts.lastChanged ?? "2026-01-06T09:00:00Z" },
   ];
   if (opts.expiration !== null) {
     events.push({ eventAction: "expiration", eventDate: opts.expiration ?? "2027-01-05T18:22:10Z" });
@@ -53,6 +54,41 @@ export function rdapDomain(opts: {
     events,
     secureDNS: { delegationSigned: false },
     nameservers: [{ objectClassName: "nameserver", ldhName: "NS1.PARKED.EXAMPLE" }],
+    rdapConformance: ["rdap_level_0"],
+    notices: [],
+  };
+}
+
+// The live Verisign record for trinityplumbingandhvac.com as the coordinator
+// read it on 2026-12-19 (status codes, events and registrar name as given; the
+// rest of the body is filler). The name passed its Dec 8 expiry, the registry
+// rolled the expiry forward a year with no "auto renew period" status, and
+// GoDaddy changed the record the day before.
+export function liveRecord20261219() {
+  return {
+    objectClassName: "domain",
+    handle: "LIVE_RECORD_HANDLE_NOT_CAPTURED",
+    ldhName: "TRINITYPLUMBINGANDHVAC.COM",
+    links: [],
+    status: [
+      "client delete prohibited",
+      "client renew prohibited",
+      "client transfer prohibited",
+      "client update prohibited",
+    ],
+    entities: [
+      {
+        objectClassName: "entity",
+        roles: ["registrar"],
+        vcardArray: ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", "GoDaddy.com, LLC"]]],
+      },
+    ],
+    events: [
+      { eventAction: "registration", eventDate: "2020-12-08T14:23:46Z" },
+      { eventAction: "expiration", eventDate: "2027-12-08T14:23:46Z" },
+      { eventAction: "last changed", eventDate: "2026-12-18T12:13:21Z" },
+      { eventAction: "last update of RDAP database", eventDate: "2026-12-19T06:19:05Z" },
+    ],
     rdapConformance: ["rdap_level_0"],
     notices: [],
   };

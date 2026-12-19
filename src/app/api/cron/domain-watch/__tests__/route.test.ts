@@ -8,7 +8,8 @@ const { runDomainWatchMock, clientMock } = vi.hoisted(() => ({
 vi.mock("@/lib/supabase/client", () => ({
   getSupabaseServerClient: () => clientMock,
 }));
-vi.mock("@/lib/domainWatch/watch", () => ({
+vi.mock("@/lib/domainWatch/watch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/domainWatch/watch")>()),
   runDomainWatch: runDomainWatchMock,
 }));
 
@@ -56,6 +57,29 @@ describe("GET /api/cron/domain-watch", () => {
       ok: true,
       domains: [{ domain: "trinityplumbingandhvac.com", outcome: "unchanged" }],
     });
+  });
+
+  it.each(["lookup_failed", "post_failed"])("answers 502 with ok:false when a domain is %s", async (outcome) => {
+    runDomainWatchMock.mockResolvedValue([
+      { domain: "trinityplumbingandhvac.com", outcome },
+      { domain: "example.net", outcome: "posted" },
+    ]);
+    const res = await GET(request({ Authorization: "Bearer test-cron-secret" }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({
+      ok: false,
+      domains: [
+        { domain: "trinityplumbingandhvac.com", outcome },
+        { domain: "example.net", outcome: "posted" },
+      ],
+    });
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it.each(["posted", "unchanged", "alerts_off"])("answers 200 when the outcome is %s", async (outcome) => {
+    runDomainWatchMock.mockResolvedValue([{ domain: "trinityplumbingandhvac.com", outcome }]);
+    const res = await GET(request({ Authorization: "Bearer test-cron-secret" }));
+    expect(res.status).toBe(200);
   });
 
   it("answers 500 when the saved state cannot be read", async () => {

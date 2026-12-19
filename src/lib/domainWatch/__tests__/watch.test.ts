@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { rdapDomain, jsonResponse, notFoundResponse } from "./fixtures";
+import { rdapDomain, jsonResponse, notFoundResponse, liveRecord20261219 } from "./fixtures";
 
 const { postSlackMock, slackAlertsEnabledMock } = vi.hoisted(() => ({
   postSlackMock: vi.fn(),
@@ -52,6 +52,7 @@ function storedRow(over: Partial<StoredRow> = {}): StoredRow {
     // Postgres hands timestamptz back in its own format, not RDAP's.
     expires_at: "2027-01-05T18:22:10+00:00",
     registrar: "GoDaddy.com, LLC",
+    last_changed_at: "2026-01-06T09:00:00+00:00",
     checked_at: "2026-12-18T14:00:00+00:00",
     changed_at: "2026-12-01T14:00:00+00:00",
     ...over,
@@ -93,6 +94,13 @@ describe("watchedDomains", () => {
     vi.stubEnv("DOMAIN_WATCH_DOMAINS", "example.com,https://evil.test/x,../etc,nodot");
     expect(watchedDomains()).toEqual(["example.com"]);
   });
+
+  it("skips endings other than .com and .net, with a log line", () => {
+    vi.stubEnv("DOMAIN_WATCH_DOMAINS", "example.org,example.com,example.co.uk,example.net");
+    expect(watchedDomains()).toEqual(["example.com", "example.net"]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("example.org"));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("example.co.uk"));
+  });
 });
 
 describe("runDomainWatch", () => {
@@ -112,6 +120,7 @@ describe("runDomainWatch", () => {
       statuses: ["client delete prohibited", "client renew prohibited", "client transfer prohibited"],
       expires_at: "2027-01-05T18:22:10.000Z",
       registrar: "GoDaddy.com, LLC",
+      last_changed_at: "2026-01-06T09:00:00.000Z",
       checked_at: NOW.toISOString(),
       changed_at: NOW.toISOString(),
     });
@@ -154,13 +163,44 @@ describe("runDomainWatch", () => {
 
     expect(postSlackMock).toHaveBeenCalledTimes(1);
     expect(postSlackMock.mock.calls[0][1]).toMatch(/can be registered now/i);
-    expect(db.rows.get(D)).toMatchObject({ registered: false, statuses: [], expires_at: null, registrar: null });
+    expect(db.rows.get(D)).toMatchObject({
+      registered: false,
+      statuses: [],
+      expires_at: null,
+      registrar: null,
+      last_changed_at: null,
+    });
+  });
+
+  it("a new 'last changed' date alone is a change worth posting", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(rdapDomain({ lastChanged: "2026-12-18T12:13:21Z" })));
+    const db = fakeSupabase([storedRow()]);
+
+    const results = await runDomainWatch(db.client, NOW);
+
+    expect(results).toEqual([{ domain: D, outcome: "posted" }]);
+    expect(postSlackMock.mock.calls[0][1]).toMatch(/Record last changed/);
+    expect(db.rows.get(D)?.last_changed_at).toBe("2026-12-18T12:13:21.000Z");
+  });
+
+  it("first run on the live 2026-12-19 record: posts, and does not say there is nothing to bid on", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(liveRecord20261219()));
+    const db = fakeSupabase();
+
+    await runDomainWatch(db.client, NOW);
+
+    expect(postSlackMock).toHaveBeenCalledTimes(1);
+    const text = postSlackMock.mock.calls[0][1] as string;
+    expect(text).not.toMatch(/nothing to bid/i);
+    expect(text).toMatch(/may have expired/);
+    expect(text).toMatch(/GoDaddy Auctions/);
   });
 
   it.each<[string, () => Promise<Response>]>([
     ["a network error", async () => { throw new TypeError("fetch failed"); }],
     ["a 5xx", async () => new Response("upstream down", { status: 503 })],
     ["a 429", async () => new Response("slow down", { status: 429 })],
+    ["a 404 that is not an RDAP not-found", async () => new Response("<html>Not Found</html>", { status: 404 })],
   ])("%s: posts nothing and keeps the previous state", async (_label, impl) => {
     fetchMock.mockImplementation(impl);
     const before = storedRow();

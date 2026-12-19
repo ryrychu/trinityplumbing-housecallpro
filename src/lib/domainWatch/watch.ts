@@ -12,7 +12,7 @@
 // stale checked_at is the sign the lookups are failing.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { postSlack, slackAlertsEnabled } from "@/lib/slack/client";
-import { lookupDomain, type DomainState } from "./rdap";
+import { lookupDomain, SUPPORTED_TLDS, tldOf, type DomainState } from "./rdap";
 import { buildMessage, sameState } from "./message";
 
 const TABLE = "domain_watch";
@@ -30,6 +30,7 @@ export type StoredRow = {
   statuses: string[];
   expires_at: string | null;
   registrar: string | null;
+  last_changed_at: string | null;
   checked_at: string;
   changed_at: string;
 };
@@ -38,7 +39,15 @@ export type Outcome = "posted" | "unchanged" | "lookup_failed" | "post_failed" |
 
 export type DomainResult = { domain: string; outcome: Outcome };
 
-/** DOMAIN_WATCH_DOMAINS, comma-separated; unset or blank = trinityplumbingandhvac.com. */
+/** Outcomes that mean the run did not do its job for that domain. */
+export function isFailure(outcome: Outcome): boolean {
+  return outcome === "lookup_failed" || outcome === "post_failed";
+}
+
+/**
+ * DOMAIN_WATCH_DOMAINS, comma-separated; unset or blank = trinityplumbingandhvac.com.
+ * .com and .net only (see rdap.ts); anything else is skipped with a log line.
+ */
 export function watchedDomains(): string[] {
   const raw = process.env.DOMAIN_WATCH_DOMAINS?.trim();
   if (!raw) return [...DEFAULT_DOMAINS];
@@ -49,6 +58,10 @@ export function watchedDomains(): string[] {
     if (!d) continue;
     if (!DOMAIN_RE.test(d)) {
       console.warn(`[domain-watch] skipped '${entry.trim()}': not a plain domain name`);
+      continue;
+    }
+    if (!SUPPORTED_TLDS.has(tldOf(d))) {
+      console.warn(`[domain-watch] skipped '${d}': only .com and .net can be checked reliably`);
       continue;
     }
     if (!out.includes(d)) out.push(d);
@@ -70,6 +83,7 @@ function fromRow(r: StoredRow): DomainState {
     statuses: [...(r.statuses ?? [])].sort(),
     expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,
     registrar: r.registrar,
+    lastChangedAt: r.last_changed_at ? new Date(r.last_changed_at).toISOString() : null,
   };
 }
 
@@ -80,7 +94,7 @@ function fromRow(r: StoredRow): DomainState {
 async function loadStates(supabase: SupabaseClient, domains: string[]): Promise<Map<string, StoredRow>> {
   const { data, error } = await supabase
     .from(TABLE)
-    .select("domain, registered, statuses, expires_at, registrar, checked_at, changed_at")
+    .select("domain, registered, statuses, expires_at, registrar, last_changed_at, checked_at, changed_at")
     .in("domain", domains);
   if (error) throw new Error(`[domain-watch] could not read ${TABLE}: ${error.message}`);
   return new Map(((data ?? []) as StoredRow[]).map((r) => [r.domain, r]));
@@ -125,6 +139,7 @@ async function checkOne(
     statuses: cur.statuses,
     expires_at: cur.expiresAt,
     registrar: cur.registrar,
+    last_changed_at: cur.lastChangedAt,
     checked_at: nowIso,
     changed_at: nowIso,
   };

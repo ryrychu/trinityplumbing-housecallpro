@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { lookupDomain, rdapUrl, RdapLookupError } from "../rdap";
-import { rdapDomain, jsonResponse, notFoundResponse } from "./fixtures";
+import { rdapDomain, jsonResponse, notFoundResponse, liveRecord20261219 } from "./fixtures";
 
 function fetchReturning(res: Response | Error) {
   return vi.fn(async () => {
@@ -17,8 +17,8 @@ describe("rdapUrl", () => {
     expect(rdapUrl("example.net")).toBe("https://rdap.verisign.com/net/v1/domain/example.net");
   });
 
-  it("uses the rdap.org redirector for other endings", () => {
-    expect(rdapUrl("example.org")).toBe("https://rdap.org/domain/example.org");
+  it("refuses other endings rather than trust a redirector's 404", () => {
+    expect(() => rdapUrl("example.org")).toThrow(RdapLookupError);
   });
 });
 
@@ -35,6 +35,7 @@ describe("lookupDomain", () => {
       statuses: ["auto renew period", "client hold"],
       expiresAt: "2026-12-01T05:00:00.000Z",
       registrar: "GoDaddy.com, LLC",
+      lastChangedAt: "2026-01-06T09:00:00.000Z",
     });
     expect(fetchImpl).toHaveBeenCalledWith(
       "https://rdap.verisign.com/com/v1/domain/trinityplumbingandhvac.com",
@@ -51,12 +52,46 @@ describe("lookupDomain", () => {
       statuses: ["pending delete"],
       expiresAt: null,
       registrar: null,
+      lastChangedAt: "2026-01-06T09:00:00.000Z",
     });
   });
 
-  it("treats a 404 from the registry as not registered", async () => {
+  it("reads the live 2026-12-19 record", async () => {
+    const state = await lookupDomain("trinityplumbingandhvac.com", fetchReturning(jsonResponse(liveRecord20261219())));
+    expect(state).toEqual({
+      registered: true,
+      statuses: [
+        "client delete prohibited",
+        "client renew prohibited",
+        "client transfer prohibited",
+        "client update prohibited",
+      ],
+      expiresAt: "2027-12-08T14:23:46.000Z",
+      registrar: "GoDaddy.com, LLC",
+      lastChangedAt: "2026-12-18T12:13:21.000Z",
+    });
+  });
+
+  it("treats an RDAP not-found (404 with errorCode 404) as not registered", async () => {
     const state = await lookupDomain("trinityplumbingandhvac.com", fetchReturning(notFoundResponse()));
-    expect(state).toEqual({ registered: false, statuses: [], expiresAt: null, registrar: null });
+    expect(state).toEqual({ registered: false, statuses: [], expiresAt: null, registrar: null, lastChangedAt: null });
+  });
+
+  it.each<[string, () => Response]>([
+    ["an empty body", () => new Response("", { status: 404 })],
+    ["an HTML page", () => new Response("<html>Not Found</html>", { status: 404 })],
+    ["JSON without errorCode", () => jsonResponse({ title: "Not Found" }, 404)],
+    ["a different errorCode", () => jsonResponse({ errorCode: 400 }, 404)],
+  ])("throws on a 404 with %s", async (_label, make) => {
+    await expect(lookupDomain("trinityplumbingandhvac.com", fetchReturning(make()))).rejects.toBeInstanceOf(
+      RdapLookupError
+    );
+  });
+
+  it("throws for an unsupported ending without calling the network", async () => {
+    const fetchImpl = fetchReturning(notFoundResponse());
+    await expect(lookupDomain("example.org", fetchImpl)).rejects.toBeInstanceOf(RdapLookupError);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it.each([500, 502, 503, 429, 400, 403])("throws on HTTP %i, never reports 'not registered'", async (status) => {
