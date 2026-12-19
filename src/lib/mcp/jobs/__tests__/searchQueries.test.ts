@@ -65,6 +65,8 @@ const JOB_ROW = {
   description: "Replace toilet flange",
   job_type: null,
   on_my_way_at: null,
+  notes: null,
+  job_tags: [],
 };
 
 beforeEach(() => vi.clearAllMocks());
@@ -94,8 +96,10 @@ describe("findJobCandidates", () => {
 
     const jobSearch = calls.find((c) => c.table === "jobs" && c.or)!;
     expect(jobSearch.or).toBe(
-      "raw->address->>street.ilike.%aviation%,raw->address->>city.ilike.%aviation%,raw->>description.ilike.%aviation%,raw->job_fields->job_type->>name.ilike.%aviation%"
+      "raw->address->>street.ilike.%aviation%,raw->address->>city.ilike.%aviation%,raw->>description.ilike.%aviation%,raw->job_fields->job_type->>name.ilike.%aviation%,notes.ilike.%aviation%,raw->>tags.ilike.%aviation%"
     );
+    expect(jobSearch.select).toContain("notes");
+    expect(jobSearch.select).toContain("job_tags:raw->tags");
     expect(jobSearch.select).toContain("street:raw->address->>street");
     expect(jobSearch.select).toContain("on_my_way_at:raw->work_timestamps->>on_my_way_at");
     expect(jobSearch.limit).toBe(200);
@@ -107,7 +111,7 @@ describe("findJobCandidates", () => {
     );
     expect(customerSearch.limit).toBe(50);
 
-    const theirJobs = calls.find((c) => c.table === "jobs" && c.in)!;
+    const theirJobs = calls.find((c) => c.table === "jobs" && c.in?.[0] === "customer_id")!;
     expect(theirJobs.in).toEqual(["customer_id", ["cus_two"]]);
     expect(theirJobs.limit).toBe(300);
     expect(theirJobs.order).toEqual(["scheduled_start", { ascending: false, nullsFirst: false }]);
@@ -126,8 +130,113 @@ describe("findJobCandidates", () => {
       description: "Replace toilet flange",
       jobType: null,
       customer: { id: "cus_gym", name: "Kay Example", company: "Gymco", tags: ["planet fitness"] },
+      tags: [],
+      notes: null,
+      lineItems: [],
+      invoiceItems: [],
     });
     expect(result[1].customer).toEqual({ id: "cus_two", name: null, company: null, tags: [] });
+  });
+
+  it("finds jobs by job line items and invoice line items, and keeps the items that matched", async () => {
+    const calls = fakeSupabase((c) => {
+      if (c.table === "job_line_items") {
+        return {
+          data: [
+            { job_id: "job_li", name: "Navien NPE-240A2", description: "Tankless install" },
+            { job_id: "job_li", name: "Navien NPE-240A2", description: "Tankless install" },
+            { job_id: "job_1", name: "Navien vent kit", description: null },
+          ],
+          error: null,
+        };
+      }
+      if (c.table === "invoices") {
+        return {
+          data: [
+            {
+              id: "inv_1",
+              job_id: "job_inv",
+              items: [
+                { name: "Navien service", description: "Flushed heat exchanger", unit_price: 1 },
+                { name: "Trip charge", description: null },
+              ],
+            },
+            { id: "inv_2", job_id: null, items: [{ name: "Navien part" }] },
+          ],
+          error: null,
+        };
+      }
+      if (c.table === "jobs" && c.or) return { data: [JOB_ROW], error: null };
+      if (c.table === "jobs" && c.in?.[0] === "id") {
+        return {
+          data: [
+            { ...JOB_ROW, id: "job_li", notes: "Annual service", job_tags: [{ id: "t", name: "HomeServe" }, "VIP"] },
+            { ...JOB_ROW, id: "job_inv" },
+          ],
+          error: null,
+        };
+      }
+      return { data: [], error: null };
+    });
+
+    const { candidates, capped } = await findJobCandidates(["navien"]);
+    expect(capped).toBe(false);
+
+    const li = calls.find((c) => c.table === "job_line_items")!;
+    expect(li.or).toBe("name.ilike.%navien%,description.ilike.%navien%");
+    expect(li.select).toBe("job_id, name, description");
+    expect(li.limit).toBe(300);
+
+    const inv = calls.find((c) => c.table === "invoices")!;
+    expect(inv.or).toBe("items_text.ilike.%navien%");
+    expect(inv.select).toBe("id, job_id, items:raw->items");
+    expect(inv.limit).toBe(200);
+
+    // job_1 was already found by its own fields, so only the other two are fetched by id.
+    const byId = calls.find((c) => c.table === "jobs" && c.in?.[0] === "id")!;
+    expect(byId.in![1].sort()).toEqual(["job_inv", "job_li"]);
+
+    const byJob = new Map(candidates.map((j) => [j.id, j]));
+    expect(byJob.get("job_li")).toMatchObject({
+      notes: "Annual service",
+      tags: ["homeserve", "vip"],
+      lineItems: [{ name: "Navien NPE-240A2", description: "Tankless install" }],
+      invoiceItems: [],
+    });
+    expect(byJob.get("job_1")!.lineItems).toEqual([{ name: "Navien vent kit", description: null }]);
+    expect(byJob.get("job_inv")!.invoiceItems).toEqual([
+      { name: "Navien service", description: "Flushed heat exchanger" },
+      { name: "Trip charge", description: null },
+    ]);
+    expect(candidates).toHaveLength(3);
+  });
+
+  it("leaves JSON key words out of the job tag filter", async () => {
+    const calls = fakeSupabase(() => ({ data: [], error: null }));
+    await findJobCandidates(["name"]);
+    const jobSearch = calls.find((c) => c.table === "jobs" && c.or)!;
+    expect(jobSearch.or).toContain("notes.ilike.%name%");
+    expect(jobSearch.or).not.toContain("raw->>tags");
+  });
+
+  it("reports capped when the line item or invoice query returns exactly its limit", async () => {
+    fakeSupabase((c) =>
+      c.table === "job_line_items"
+        ? { data: Array.from({ length: 300 }, (_, i) => ({ job_id: `job_${i}`, name: "navien", description: null })), error: null }
+        : { data: [], error: null }
+    );
+    expect((await findJobCandidates(["navien"])).capped).toBe(true);
+    fakeSupabase((c) =>
+      c.table === "invoices"
+        ? { data: Array.from({ length: 200 }, (_, i) => ({ id: `inv_${i}`, job_id: `job_${i}`, items: [] })), error: null }
+        : { data: [], error: null }
+    );
+    expect((await findJobCandidates(["navien"])).capped).toBe(true);
+  });
+
+  it("fails the search when the line item query fails", async () => {
+    fakeSupabase((c) => (c.table === "job_line_items" ? { data: null, error: { message: "no such table" } } : { data: [], error: null }));
+    await expect(findJobCandidates(["navien"])).rejects.toThrow("job search failed: no such table");
   });
 
   it("skips the customer-jobs query when no customer matched", async () => {

@@ -1,0 +1,95 @@
+// Supabase reads behind list_service_follow_ups. The rule itself is pure and
+// lives in followUps.ts; these only load what it needs.
+import { getSupabaseServerClient } from "@/lib/supabase/client";
+import type { VisitJob } from "./followUps";
+
+// PostgREST returns at most 1000 rows per request, so every job is paged in.
+// ~3k jobs today: a few small requests, and `raw` itself is never sent back.
+const PAGE_SIZE = 1000;
+const ID_CHUNK = 200;
+
+const VISIT_COLUMNS =
+  "id, customer_id, scheduled_start, work_status, street:raw->address->>street, city:raw->address->>city, description:raw->>description, job_type:raw->job_fields->job_type->>name, created_at:raw->>created_at, completed_at:raw->work_timestamps->>completed_at";
+
+interface VisitRow {
+  id: string;
+  customer_id: string | null;
+  scheduled_start: string | null;
+  work_status: string | null;
+  street: string | null;
+  city: string | null;
+  description: string | null;
+  job_type: string | null;
+  created_at: string | null;
+  completed_at: string | null;
+}
+
+export interface FollowUpCustomer {
+  id: string;
+  firstName: string | null;
+  lastName: string | null;
+  company: string | null;
+  phone: string | null;
+}
+
+export async function listVisitHistory(): Promise<VisitJob[]> {
+  const supabase = getSupabaseServerClient();
+  const out: VisitJob[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("jobs")
+      .select(VISIT_COLUMNS)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(`follow-up query failed: ${error.message}`);
+    const rows = (data ?? []) as unknown as VisitRow[];
+    for (const r of rows) {
+      out.push({
+        id: r.id,
+        customerId: r.customer_id,
+        scheduledStart: r.scheduled_start,
+        completedAt: r.completed_at,
+        createdAt: r.created_at,
+        workStatus: r.work_status,
+        street: r.street,
+        city: r.city,
+        description: r.description,
+        jobType: r.job_type,
+      });
+    }
+    if (rows.length < PAGE_SIZE) break;
+  }
+  return out;
+}
+
+// `phone` is the mobile number the mirror keeps; home and work numbers are
+// only in raw, so fall back to them for customers with no mobile.
+export async function getFollowUpCustomers(ids: string[]): Promise<FollowUpCustomer[]> {
+  const supabase = getSupabaseServerClient();
+  const out: FollowUpCustomer[] = [];
+  for (let i = 0; i < ids.length; i += ID_CHUNK) {
+    const { data, error } = await supabase
+      .from("customers")
+      .select("id, first_name, last_name, company, phone, home:raw->>home_number, work:raw->>work_number")
+      .in("id", ids.slice(i, i + ID_CHUNK));
+    if (error) throw new Error(`follow-up query failed: ${error.message}`);
+    for (const r of (data ?? []) as unknown as Array<{
+      id: string;
+      first_name: string | null;
+      last_name: string | null;
+      company: string | null;
+      phone: string | null;
+      home: string | null;
+      work: string | null;
+    }>) {
+      out.push({
+        id: r.id,
+        firstName: r.first_name,
+        lastName: r.last_name,
+        company: r.company,
+        phone: r.phone?.trim() || r.home?.trim() || r.work?.trim() || null,
+      });
+    }
+  }
+  return out;
+}

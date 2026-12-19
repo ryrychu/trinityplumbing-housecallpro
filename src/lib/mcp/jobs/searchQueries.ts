@@ -3,18 +3,22 @@
 // including inside raw JSON. search.ts then decides what really matched.
 // Spec: docs/superpowers/specs/2026-11-18-chatgpt-jobs-search-design.md
 import { getSupabaseServerClient } from "@/lib/supabase/client";
-import type { CustomerAddress, CustomerCandidate, JobCandidate } from "./search";
+import { tagNames } from "@/lib/sync/mappers";
+import type { CustomerAddress, CustomerCandidate, JobCandidate, LineItemText } from "./search";
 
 type Supabase = ReturnType<typeof getSupabaseServerClient>;
 const ID_CHUNK = 200;
 
 const JOB_COLUMNS =
-  "id, customer_id, scheduled_start, work_status, total_amount_cents, street:raw->address->>street, city:raw->address->>city, description:raw->>description, job_type:raw->job_fields->job_type->>name, on_my_way_at:raw->work_timestamps->>on_my_way_at";
+  "id, customer_id, scheduled_start, work_status, total_amount_cents, street:raw->address->>street, city:raw->address->>city, description:raw->>description, job_type:raw->job_fields->job_type->>name, on_my_way_at:raw->work_timestamps->>on_my_way_at, notes, job_tags:raw->tags";
 const CUSTOMER_COLUMNS = "id, first_name, last_name, company, phone, city, notes, tags, addresses:raw->addresses";
 
 const JOBS_PER_TERM = 200;
 const CUSTOMERS_PER_TERM = 50;
 const JOBS_PER_CUSTOMER_MATCH = 300;
+// Line item rows (several can belong to one job) and invoices, per word.
+const LINE_ITEMS_PER_TERM = 300;
+const INVOICES_PER_TERM = 200;
 
 interface JobRow {
   id: string;
@@ -27,6 +31,20 @@ interface JobRow {
   description: string | null;
   job_type: string | null;
   on_my_way_at: string | null;
+  notes: string | null;
+  job_tags: unknown;
+}
+
+interface LineItemRow {
+  job_id: string | null;
+  name: string | null;
+  description: string | null;
+}
+
+interface InvoiceItemsRow {
+  id: string;
+  job_id: string | null;
+  items: unknown;
 }
 
 interface CustomerNameRow {
@@ -68,15 +86,26 @@ export async function findJobCandidates(terms: string[]): Promise<Candidates<Job
   const supabase = getSupabaseServerClient();
 
   let capped = false;
+  const lineItems = new Map<string, LineItemText[]>();
+  const invoiceItems = new Map<string, LineItemText[]>();
+  const seenInvoices = new Set<string>();
+
   const perTerm = await Promise.all(
     terms.map(async (term) => {
-      const [byJob, byCustomer] = await Promise.all([
+      const [byJob, byCustomer, byLineItem, byInvoice] = await Promise.all([
         supabase
           .from("jobs")
           .select(JOB_COLUMNS)
           .or(
             anyContains(
-              ["raw->address->>street", "raw->address->>city", "raw->>description", "raw->job_fields->job_type->>name"],
+              [
+                "raw->address->>street",
+                "raw->address->>city",
+                "raw->>description",
+                "raw->job_fields->job_type->>name",
+                "notes",
+                ...(JSON_NOISE_WORDS.has(term) ? [] : ["raw->>tags"]),
+              ],
               term
             )
           )
@@ -89,15 +118,47 @@ export async function findJobCandidates(terms: string[]): Promise<Candidates<Job
           .select("id")
           .or(anyContains(["first_name", "last_name", "company", "raw->>tags"], term))
           .limit(CUSTOMERS_PER_TERM),
+        // The record book: line items fetched from HCP per job (migration 0013).
+        supabase
+          .from("job_line_items")
+          .select("job_id, name, description")
+          .or(anyContains(["name", "description"], term))
+          .limit(LINE_ITEMS_PER_TERM),
+        // items_text holds only the invoice line items' names and descriptions
+        // (migration 0013), so JSON key names can't match.
+        supabase
+          .from("invoices")
+          .select("id, job_id, items:raw->items")
+          .or(anyContains(["items_text"], term))
+          .limit(INVOICES_PER_TERM),
       ]);
-      if (byJob.error) throw new Error(`job search failed: ${byJob.error.message}`);
-      if (byCustomer.error) throw new Error(`job search failed: ${byCustomer.error.message}`);
+      for (const r of [byJob, byCustomer, byLineItem, byInvoice]) {
+        if (r.error) throw new Error(`job search failed: ${r.error.message}`);
+      }
 
       const jobs = (byJob.data ?? []) as unknown as JobRow[];
       const ids = ((byCustomer.data ?? []) as unknown as { id: string }[]).map((r) => r.id);
-      if (jobs.length === JOBS_PER_TERM || ids.length === CUSTOMERS_PER_TERM) capped = true;
-      if (ids.length === 0) return jobs;
+      const items = (byLineItem.data ?? []) as unknown as LineItemRow[];
+      const invoices = (byInvoice.data ?? []) as unknown as InvoiceItemsRow[];
+      if (
+        jobs.length === JOBS_PER_TERM ||
+        ids.length === CUSTOMERS_PER_TERM ||
+        items.length === LINE_ITEMS_PER_TERM ||
+        invoices.length === INVOICES_PER_TERM
+      ) {
+        capped = true;
+      }
 
+      for (const it of items) {
+        if (it.job_id) addItems(lineItems, it.job_id, [{ name: it.name, description: it.description }]);
+      }
+      for (const inv of invoices) {
+        if (!inv.job_id || seenInvoices.has(inv.id)) continue;
+        seenInvoices.add(inv.id);
+        addItems(invoiceItems, inv.job_id, toItemTexts(inv.items));
+      }
+
+      if (ids.length === 0) return jobs;
       const theirJobs = await supabase
         .from("jobs")
         .select(JOB_COLUMNS)
@@ -114,6 +175,11 @@ export async function findJobCandidates(terms: string[]): Promise<Candidates<Job
   const rows = new Map<string, JobRow>();
   for (const row of perTerm.flat()) rows.set(row.id, row);
 
+  // Jobs found only through a line item or an invoice. An invoice whose job
+  // isn't in the mirror is left out: there is no job to show.
+  const missing = Array.from(new Set(Array.from(lineItems.keys()).concat(Array.from(invoiceItems.keys())))).filter((id) => !rows.has(id));
+  for (const row of await jobsById(supabase, missing)) rows.set(row.id, row);
+
   const customerIds = Array.from(
     new Set(Array.from(rows.values()).map((r) => r.customer_id).filter((id): id is string => !!id))
   );
@@ -121,9 +187,39 @@ export async function findJobCandidates(terms: string[]): Promise<Candidates<Job
   const byId = new Map(customers.map((c) => [c.id, c]));
 
   return {
-    candidates: Array.from(rows.values()).map((r) => toJobCandidate(r, r.customer_id ? byId.get(r.customer_id) : undefined)),
+    candidates: Array.from(rows.values()).map((r) => ({
+      ...toJobCandidate(r, r.customer_id ? byId.get(r.customer_id) : undefined),
+      lineItems: lineItems.get(r.id) ?? [],
+      invoiceItems: invoiceItems.get(r.id) ?? [],
+    })),
     capped,
   };
+}
+
+function addItems(map: Map<string, LineItemText[]>, jobId: string, items: LineItemText[]) {
+  const list = map.get(jobId) ?? [];
+  for (const it of items) {
+    if (!list.some((x) => x.name === it.name && x.description === it.description)) list.push(it);
+  }
+  map.set(jobId, list);
+}
+
+function toItemTexts(raw: unknown): LineItemText[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Array<{ name?: unknown; description?: unknown } | null>).map((i) => ({
+    name: typeof i?.name === "string" ? i.name : null,
+    description: typeof i?.description === "string" ? i.description : null,
+  }));
+}
+
+async function jobsById(supabase: Supabase, ids: string[]): Promise<JobRow[]> {
+  const out: JobRow[] = [];
+  for (let i = 0; i < ids.length; i += ID_CHUNK) {
+    const { data, error } = await supabase.from("jobs").select(JOB_COLUMNS).in("id", ids.slice(i, i + ID_CHUNK));
+    if (error) throw new Error(`job search failed: ${error.message}`);
+    out.push(...((data ?? []) as unknown as JobRow[]));
+  }
+  return out;
 }
 
 export async function findCustomerCandidates(
@@ -200,6 +296,10 @@ function toJobCandidate(r: JobRow, c: CustomerNameRow | undefined): JobCandidate
           tags: c.tags ?? [],
         }
       : null,
+    tags: Array.isArray(r.job_tags) ? tagNames(r.job_tags) : [],
+    notes: r.notes,
+    lineItems: [],
+    invoiceItems: [],
   };
 }
 

@@ -61,6 +61,13 @@ export interface CustomerAddress {
   city: string | null;
 }
 
+// A line item's searchable text: a job line item (job_line_items) or an
+// invoice line item (invoices.raw->items).
+export interface LineItemText {
+  name: string | null;
+  description: string | null;
+}
+
 export interface JobCandidate {
   id: string;
   customerId: string | null;
@@ -73,6 +80,11 @@ export interface JobCandidate {
   description: string | null;
   jobType: string | null;
   customer: { id: string; name: string | null; company: string | null; tags: string[] } | null;
+  tags: string[];
+  notes: string | null;
+  // Only the line items a search word was found in, not the job's full list.
+  lineItems: LineItemText[];
+  invoiceItems: LineItemText[];
 }
 
 export interface CustomerCandidate {
@@ -94,13 +106,20 @@ export type JobMatchOn =
   | "job type"
   | "customer name"
   | "customer company"
-  | "customer tag";
+  | "customer tag"
+  | "job tag"
+  | "job note"
+  | "job line item"
+  | "invoice line item";
 
 export type CustomerMatchOn = "name" | "company" | "city" | "address" | "tag" | "note" | "phone";
 
 export interface Match<On> {
   term: string;
   on: On;
+  // For tags, notes and line items: the tag, a stretch of the note, or the
+  // line item, so the answer can name the equipment that matched.
+  text?: string;
 }
 
 export interface CustomerMatch {
@@ -128,6 +147,34 @@ export function customerName(c: { firstName: string | null; lastName: string | n
   return [clean(c.firstName), clean(c.lastName)].filter(Boolean).join(" ") || clean(c.company) || "Unnamed customer";
 }
 
+const TEXT_MAX = 120;
+const EXCERPT_CONTEXT = 60;
+
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+const cap = (s: string) => (s.length > TEXT_MAX ? `${s.slice(0, TEXT_MAX - 1).trimEnd()}…` : s);
+
+export function itemLabel(item: LineItemText): string {
+  return cap(squash([clean(item.name), clean(item.description)].filter(Boolean).join(": ")));
+}
+
+// The words around `term` in a long note, cut at word boundaries.
+export function excerpt(value: string, term: string): string {
+  const text = squash(value);
+  const at = text.toLowerCase().indexOf(term);
+  if (at < 0) return cap(text);
+  let start = Math.max(0, at - EXCERPT_CONTEXT);
+  if (start > 0) {
+    const space = text.indexOf(" ", start);
+    if (space !== -1 && space < at) start = space + 1;
+  }
+  let end = Math.min(text.length, at + term.length + EXCERPT_CONTEXT);
+  if (end < text.length) {
+    const space = text.lastIndexOf(" ", end);
+    if (space > at + term.length) end = space;
+  }
+  return `${start > 0 ? "…" : ""}${text.slice(start, end).trim()}${end < text.length ? "…" : ""}`;
+}
+
 export function matchJob(job: JobCandidate, terms: string[]): Match<JobMatchOn>[] {
   const fields: [JobMatchOn, (string | null)[]][] = [
     ["job address", [job.street]],
@@ -138,10 +185,21 @@ export function matchJob(job: JobCandidate, terms: string[]): Match<JobMatchOn>[
     ["customer company", [job.customer?.company ?? null]],
     ["customer tag", job.customer?.tags ?? []],
   ];
+  const itemFields: [JobMatchOn, LineItemText[]][] = [
+    ["job line item", job.lineItems],
+    ["invoice line item", job.invoiceItems],
+  ];
   const matched: Match<JobMatchOn>[] = [];
   for (const term of terms) {
     for (const [on, values] of fields) {
       if (values.some((v) => contains(v, term))) matched.push({ term, on });
+    }
+    const tag = job.tags.find((t) => contains(t, term));
+    if (tag) matched.push({ term, on: "job tag", text: tag });
+    if (job.notes && contains(job.notes, term)) matched.push({ term, on: "job note", text: excerpt(job.notes, term) });
+    for (const [on, items] of itemFields) {
+      const item = items.find((i) => contains(i.name, term) || contains(i.description, term));
+      if (item) matched.push({ term, on, text: itemLabel(item) });
     }
   }
   return matched;
