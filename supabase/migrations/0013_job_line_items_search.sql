@@ -27,8 +27,10 @@ create extension if not exists pg_trgm with schema extensions;
 
 -- One row per HCP job line item (GET /jobs/{job_id}/line_items). Replaced as a
 -- set for a job each time that job's line items are fetched.
+-- Keyed on (job_id, id): HCP doesn't promise line item ids are unique across
+-- jobs, and an upsert must never move a row from one job to another.
 create table job_line_items (
-  id                text primary key,       -- HCP line item id
+  id                text not null,          -- HCP line item id
   job_id            text not null,          -- soft reference to jobs.id
   position          integer,                -- order_index on the job
   name              text,
@@ -41,33 +43,55 @@ create table job_line_items (
   service_item_id   text,                   -- price book item, when it came from one
   service_item_type text,
   raw               jsonb not null,
-  updated_at        timestamptz not null default now()
+  updated_at        timestamptz not null default now(),
+  primary key (job_id, id)
 );
 
-create index job_line_items_job_id_idx on job_line_items (job_id);
 create index job_line_items_name_trgm_idx on job_line_items using gin (name gin_trgm_ops);
 create index job_line_items_description_trgm_idx on job_line_items using gin (description gin_trgm_ops);
 
--- Which version of each job its line items were last fetched for. A job whose
--- HCP updated_at differs from job_updated_at (or that has no row) is pending.
--- Kept apart from job_line_items so a job with no line items is still marked.
+-- Which version of each job its line items were last stored for, and how
+-- fetching it has been failing. A job whose HCP updated_at differs from
+-- job_updated_at (or that has no row) is pending. Kept apart from
+-- job_line_items so a job with no line items is still marked.
+--
+-- Failures back off instead of being retried first on every run (the pending
+-- list is newest-change first, so a few always-failing jobs would otherwise
+-- take the whole per-run cap forever): next_try_at doubles from 15 minutes,
+-- and after 5 failures for the same HCP version the job waits until it
+-- changes in HCP (failed_for_updated_at no longer matches).
 create table job_line_item_syncs (
-  job_id         text primary key,
-  job_updated_at text,                      -- jobs.raw->>'updated_at' at fetch time
-  item_count     integer not null,
-  synced_at      timestamptz not null default now()
+  job_id                text primary key,
+  job_updated_at        text,               -- jobs.raw->>'updated_at' when items were last stored
+  item_count            integer,            -- null until items were stored once
+  synced_at             timestamptz,
+  failed_for_updated_at text,               -- the job version the failures below are for
+  attempts              integer not null default 0,
+  last_error            text,
+  next_try_at           timestamptz
 );
 
--- Jobs whose line items need fetching: never fetched, or the job changed in
--- HCP since. Read by the cron (a capped batch per run) and by
--- scripts/backfill-job-line-items.mts. security_invoker so the view checks the
--- caller's rights on the underlying tables, not the owner's.
+-- Jobs whose line items need fetching: never stored, or the job changed in
+-- HCP since, and not backing off after failures. Read by the cron (a capped
+-- batch per run) and by scripts/backfill-job-line-items.mts. security_invoker
+-- so the view checks the caller's rights on the underlying tables, not the
+-- owner's.
 create view jobs_pending_line_items with (security_invoker = true) as
-select j.id, j.raw->>'updated_at' as job_updated_at
+select
+  j.id,
+  j.raw->>'updated_at' as job_updated_at,
+  s.failed_for_updated_at,
+  coalesce(s.attempts, 0) as attempts
 from jobs j
 left join job_line_item_syncs s on s.job_id = j.id
-where s.job_id is null
-   or s.job_updated_at is distinct from j.raw->>'updated_at';
+where (s.job_id is null or s.job_updated_at is distinct from j.raw->>'updated_at')
+  -- Every term is coalesced so a missing sync row or a null never turns the
+  -- whole test into null (which would hide the job).
+  and not (
+    coalesce(s.attempts, 0) > 0
+    and s.failed_for_updated_at is not distinct from j.raw->>'updated_at'
+    and (s.attempts >= 5 or coalesce(s.next_try_at > now(), false))
+  );
 
 -- Invoice line items already arrive with every invoice (raw->'items', synced
 -- by the invoice reconcile). This column holds just their names and

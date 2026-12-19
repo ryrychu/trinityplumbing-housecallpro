@@ -128,7 +128,7 @@ function customerResult(c: CustomerCandidate, m: CustomerMatch) {
 const oneLine = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
 
 function followUpNote(months: number, service: string | null, total: number, offset: number, count: number): string {
-  const rule = `Each row is a customer location whose most recent job was more than ${months} months ago, with no job since and none booked. Every job that wasn't canceled counts as a visit (installs, repairs, maintenance, service calls). Canceled jobs don't count, and estimates aren't jobs.`;
+  const rule = `Each row is a customer location whose most recent visit was more than ${months} months ago, with no visit since and nothing booked. A visit is any job (install, repair, maintenance, service call) that was completed, or whose scheduled date has passed; a job scheduled ahead or waiting to be scheduled counts as booked. Canceled jobs don't count, and estimates aren't jobs.`;
   if (total === 0) {
     return `No customer locations have gone ${months} months without a job${service ? ` where the last job mentions "${service}"` : ""}. ${rule}`;
   }
@@ -498,7 +498,7 @@ export function createJobsMcpServer(deps: JobsDeps): McpServer {
     "list_service_follow_ups",
     {
       title: "Service follow-ups",
-      description: `Customers Trinity hasn't been back to: every customer location whose last job (install, repair, maintenance or service call; canceled jobs don't count) was more than ${FOLLOW_UP_DEFAULT_MONTHS} months ago, or the number of months asked for, with no job since and none booked. Use it to find missed service and maintenance, so someone can call and book them, or set up recurring appointments. Each row has the customer's name, phone, the address, and the last job's date, type, description and status. Most recently lapsed first, ${FOLLOW_UP_LIMIT} at a time: total says how many there are, and nextOffset is the offset for the next ${FOLLOW_UP_LIMIT}. ${SOURCE_NOTE}`,
+      description: `Customers Trinity hasn't been back to: every customer location whose last visit (a completed install, repair, maintenance or service call job, or one whose scheduled date has passed; canceled jobs don't count) was more than ${FOLLOW_UP_DEFAULT_MONTHS} months ago, or the number of months asked for, with no visit since and nothing booked or waiting to be scheduled. Use it to find missed service and maintenance, so someone can call and book them, or set up recurring appointments. Each row has the customer's name, phone, the address, and the last job's date, type, description and status. Most recently lapsed first, ${FOLLOW_UP_LIMIT} at a time: total says how many there are, and nextOffset is the offset for the next ${FOLLOW_UP_LIMIT}. ${SOURCE_NOTE}`,
       inputSchema: {
         months: z
           .number()

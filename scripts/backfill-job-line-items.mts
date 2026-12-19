@@ -6,6 +6,15 @@
 // DRY RUN BY DEFAULT: counts the jobs still needing line items and fetches a
 // sample of 3 from Housecall Pro to show what would be stored. Writes nothing.
 //
+// RUN THE DRY RUN FIRST AND CHECK ITS OUTPUT. For each sampled job it prints
+// the HTTP status, the response's top-level keys and the first line item's
+// keys. housecall.v1.yaml says: HTTP 200, top-level keys `url, data`, items
+// with `id, name, description, unit_price, quantity, kind, ...`. This endpoint
+// has not been called against the live account yet; if the dry run shows a
+// 404 on every job or different keys, stop and fix the client before --apply.
+// (--apply also stops by itself, marking nothing, if its first 5 fetches all
+// return 404.)
+//
 // Usage (from the repo root, after migration 0013 is applied):
 //   npx tsx scripts/backfill-job-line-items.mts                  # dry run
 //   npx tsx scripts/backfill-job-line-items.mts --sample 10      # dry run, bigger preview

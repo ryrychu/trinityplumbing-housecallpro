@@ -1,14 +1,18 @@
 // The one-off history fill behind scripts/backfill-job-line-items.mts, kept
 // here so it can be tested without HCP or Supabase. Dry run by default: it
-// counts the pending jobs and fetches a small sample from HCP to show what
-// would be stored, and writes nothing. With apply it fetches every pending
-// job's line items, one HCP call each, sequentially, backing off on 429s.
+// counts the pending jobs and fetches a small sample from HCP, printing the
+// HTTP status and the response's keys so the owner can check the live
+// endpoint matches housecall.v1.yaml before anything is stored. Writes
+// nothing. With apply it fetches every pending job's line items, one HCP call
+// each, sequentially, backing off on 429s, with the same 404 guard and failure
+// backoff as the cron (src/lib/sync/lineItems.ts).
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { HcpLineItem } from "@/lib/housecall/types";
 import {
-  fetchAndStoreJobLineItems,
+  LineItemRun,
+  fetchJobLineItems,
   listPendingLineItemJobs,
   mapLineItem,
-  type LineItemFetchOutcome,
   type LineItemSource,
 } from "./lineItems";
 
@@ -20,6 +24,7 @@ export interface BackfillOptions {
   backoffMs?: number; // first 429 wait, doubled each retry, default 15s
   log: (line: string) => void;
   sleep?: (ms: number) => Promise<void>;
+  nowMs?: () => number;
 }
 
 export interface BackfillSummary {
@@ -28,13 +33,17 @@ export interface BackfillSummary {
   planned: number; // jobs this run would fetch (one HCP call each)
   processed: number;
   stored: number;
-  gone: number; // HCP 404: stored as no line items
+  gone: number; // HCP 404 (with other jobs fetching fine): stored as no line items
   items: number;
   failed: number;
-  aborted: boolean; // stopped on repeated rate limiting
+  aborted: boolean; // stopped on repeated rate limiting, or every fetch 404ing
 }
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const list = (keys: string[]) => (keys.length > 0 ? keys.join(", ") : "(none)");
+
+export const SHAPE_ADVICE =
+  "Check the status and keys above before --apply: housecall.v1.yaml says HTTP 200 with top-level keys url, data, and items with id, name, description, unit_price, quantity, kind. A 404 on every job, or other keys, means the endpoint differs from the spec.";
 
 export async function backfillJobLineItems(
   supabase: SupabaseClient,
@@ -61,7 +70,17 @@ export async function backfillJobLineItems(
     const sample = pending.slice(0, Math.min(planned, opts.sample ?? 3));
     for (const job of sample) {
       try {
-        const items = (await hcp.listJobLineItems(job.id)).map((it, i) => mapLineItem(job.id, it, i));
+        let rawItems: HcpLineItem[];
+        if (hcp.inspectJobLineItems) {
+          const shape = await hcp.inspectJobLineItems(job.id);
+          opts.log(
+            `  ${job.id}: HTTP ${shape.status}; top-level keys: ${list(shape.topLevelKeys)}; first item keys: ${list(shape.firstItemKeys)}`
+          );
+          rawItems = shape.items;
+        } else {
+          rawItems = await hcp.listJobLineItems(job.id);
+        }
+        const items = rawItems.map((it, i) => mapLineItem(job.id, it, i));
         summary.processed += 1;
         summary.items += items.length;
         opts.log(`  ${job.id}: ${items.length} line items`);
@@ -71,45 +90,42 @@ export async function backfillJobLineItems(
         opts.log(`  ${job.id}: fetch failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    if (sample.length > 0) opts.log(SHAPE_ADVICE);
     opts.log("Dry run: nothing was written. Re-run with --apply to store line items.");
     return summary;
   }
 
   const maxRetries = opts.maxRetries ?? 5;
   const backoffMs = opts.backoffMs ?? 15_000;
+  const run = new LineItemRun(supabase, { nowMs: opts.nowMs ?? Date.now, warn: opts.log });
   for (const job of pending.slice(0, planned)) {
-    // A storage error fails this job only; it stays pending for a re-run.
-    const run = (): Promise<LineItemFetchOutcome> =>
-      fetchAndStoreJobLineItems(supabase, hcp, job).catch((err: unknown) => ({
-        kind: "failed" as const,
-        items: 0,
-        error: err instanceof Error ? err.message : String(err),
-      }));
-    let outcome = await run();
-    for (let attempt = 0; outcome.kind === "rate_limited" && attempt < maxRetries; attempt++) {
+    let result = await fetchJobLineItems(hcp, job.id);
+    for (let attempt = 0; result.kind === "rate_limited" && attempt < maxRetries; attempt++) {
       const ms = backoffMs * 2 ** attempt;
       opts.log(`  rate limited at ${job.id}; waiting ${Math.round(ms / 1000)}s`);
       await sleep(ms);
-      outcome = await run();
+      result = await fetchJobLineItems(hcp, job.id);
     }
-    if (outcome.kind === "rate_limited") {
+    const outcome = await run.handle(job, result);
+    if (outcome === "rate_limited") {
       opts.log(`Still rate limited after ${maxRetries} retries; stopping. Re-run to continue where this stopped.`);
       summary.aborted = true;
       break;
     }
-    summary.processed += 1;
-    if (outcome.kind === "failed") {
-      summary.failed += 1;
-      opts.log(`  ${job.id}: failed: ${outcome.error}`);
-    } else {
-      summary.stored += 1;
-      summary.items += outcome.items;
-      if (outcome.kind === "gone") summary.gone += 1;
+    if (outcome === "tripped") {
+      summary.aborted = true;
+      break;
     }
+    summary.processed += 1;
     if (summary.processed % 100 === 0) opts.log(`  ${summary.processed}/${planned} jobs done`);
   }
+  await run.finish();
+  summary.stored = run.stored;
+  summary.gone = run.gone;
+  summary.items = run.items;
+  summary.failed = run.failed;
   opts.log(
-    `Stored line items for ${summary.stored} jobs (${summary.items} items, ${summary.gone} no longer in HCP); ${summary.failed} failed and stay pending.`
+    `Stored line items for ${summary.stored} jobs (${summary.items} items, ${summary.gone} no longer in HCP); ${summary.failed} failed and will be retried later.`
   );
   return summary;
 }

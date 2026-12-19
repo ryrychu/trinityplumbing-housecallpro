@@ -35,14 +35,18 @@ export interface FollowUpCustomer {
 export async function listVisitHistory(): Promise<VisitJob[]> {
   const supabase = getSupabaseServerClient();
   const out: VisitJob[] = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
+  // Moves on by the rows actually returned and stops only at an empty page:
+  // if PostgREST's max-rows is ever set below PAGE_SIZE, a short page is not
+  // the end, and stepping by PAGE_SIZE would skip rows.
+  for (;;) {
     const { data, error } = await supabase
       .from("jobs")
       .select(VISIT_COLUMNS)
       .order("id", { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
+      .range(out.length, out.length + PAGE_SIZE - 1);
     if (error) throw new Error(`follow-up query failed: ${error.message}`);
     const rows = (data ?? []) as unknown as VisitRow[];
+    if (rows.length === 0) break;
     for (const r of rows) {
       out.push({
         id: r.id,
@@ -57,7 +61,6 @@ export async function listVisitHistory(): Promise<VisitJob[]> {
         jobType: r.job_type,
       });
     }
-    if (rows.length < PAGE_SIZE) break;
   }
   return out;
 }

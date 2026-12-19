@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { findLapsedLocations, locationKey, monthsBefore, wholeMonthsBetween, type VisitJob } from "../followUps";
+import { findLapsedLocations, locationKey, monthsBefore, streetCore, wholeMonthsBetween, type VisitJob } from "../followUps";
 
 // Synthetic data only.
 const NOW = new Date("2026-12-19T15:00:00Z");
@@ -28,6 +28,14 @@ describe("monthsBefore / wholeMonthsBetween", () => {
     expect(monthsBefore(NOW, 18).toISOString()).toBe("2025-06-19T15:00:00.000Z");
   });
 
+  it("clamps to the last day of a shorter month", () => {
+    expect(monthsBefore(new Date("2026-03-31T15:00:00Z"), 1).toISOString()).toBe("2026-02-28T15:00:00.000Z");
+    expect(monthsBefore(new Date("2024-03-31T15:00:00Z"), 1).toISOString()).toBe("2024-02-29T15:00:00.000Z");
+    expect(monthsBefore(new Date("2026-05-31T15:00:00Z"), 13).toISOString()).toBe("2025-04-30T15:00:00.000Z");
+    expect(monthsBefore(new Date("2026-03-15T15:00:00Z"), 1).toISOString()).toBe("2026-02-15T15:00:00.000Z");
+    expect(wholeMonthsBetween(new Date("2026-02-28T15:00:00Z"), new Date("2026-03-31T15:00:00Z"))).toBe(1);
+  });
+
   it("counts whole months", () => {
     expect(wholeMonthsBetween(new Date("2025-06-10T14:00:00Z"), NOW)).toBe(18);
     expect(wholeMonthsBetween(new Date("2025-12-20T14:00:00Z"), NOW)).toBe(11);
@@ -38,6 +46,16 @@ describe("locationKey", () => {
   it("treats Rd and Road, case and punctuation as the same place", () => {
     expect(locationKey("578 Aviation Rd.", "Queensbury")).toBe(locationKey("578  aviation road", "QUEENSBURY"));
     expect(locationKey("578 Aviation Rd", "Queensbury")).not.toBe(locationKey("578 Aviation Rd", "Glens Falls"));
+  });
+
+  it("keeps a street made only of street-type words", () => {
+    expect(locationKey("Court St", "Troy")).toBe("court st|troy");
+    expect(streetCore("Court St")).toBe("court st");
+  });
+
+  it("reduces a street to its number and name for the same-place check", () => {
+    expect(streetCore("12 Elm Street Apt 3")).toBe("12 elm");
+    expect(streetCore("12 Elm St.")).toBe("12 elm");
   });
 });
 
@@ -106,13 +124,48 @@ describe("findLapsedLocations", () => {
     expect(ids(findLapsedLocations(jobs, NOW, 6))).toEqual(["job_8mo"]);
   });
 
-  it("dates an unscheduled job by when it was created", () => {
+  it("counts a job waiting to be scheduled as booked, however old", () => {
     const rows = findLapsedLocations(
-      [visit({ id: "job_old" }), visit({ id: "job_open", scheduledStart: null, createdAt: "2026-11-30T12:00:00Z", workStatus: "needs scheduling" })],
+      [
+        visit({ id: "job_old" }),
+        visit({ id: "job_open", scheduledStart: null, createdAt: "2023-02-01T12:00:00Z", workStatus: "needs scheduling" }),
+      ],
       NOW,
       12
     );
     expect(rows).toEqual([]);
+  });
+
+  it("counts a past scheduled job that was never closed out as a visit on its date", () => {
+    const rows = findLapsedLocations(
+      [visit({ id: "job_stale", scheduledStart: "2025-03-01T14:00:00Z", workStatus: "scheduled" })],
+      NOW,
+      12
+    );
+    expect(ids(rows)).toEqual(["job_stale"]);
+    expect(rows[0].lastVisit).toBe("2025-03-01T14:00:00Z");
+  });
+
+  it("dates a completed job with no schedule by when it was completed", () => {
+    const rows = findLapsedLocations(
+      [visit({ id: "job_done", scheduledStart: null, completedAt: "2025-02-02T16:00:00Z" })],
+      NOW,
+      12
+    );
+    expect(rows[0].lastVisit).toBe("2025-02-02T16:00:00Z");
+  });
+
+  it("leaves out a location the customer was at recently under another city spelling or unit", () => {
+    const rows = findLapsedLocations(
+      [
+        visit({ id: "job_old", street: "578 Aviation Road", city: "Queensbury" }),
+        visit({ id: "job_recent", street: "578 Aviation Rd Suite 2", city: "Glens Falls North", scheduledStart: "2026-10-01T14:00:00Z" }),
+        visit({ id: "job_other_customer", customerId: "cus_9", street: "578 Aviation Road", city: "", scheduledStart: "2025-01-01T14:00:00Z" }),
+      ],
+      NOW,
+      12
+    );
+    expect(ids(rows)).toEqual(["job_other_customer"]);
   });
 
   it("keeps each location of a multi-site customer apart", () => {

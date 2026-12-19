@@ -63,20 +63,25 @@ const ROW = {
 beforeEach(() => vi.clearAllMocks());
 
 describe("listVisitHistory", () => {
+  const all = Array.from({ length: 1003 }, (_, i) => ({ ...ROW, id: `job_${i}` }));
+  // Answers a range like PostgREST, returning at most `maxRows` rows.
+  const pages = (maxRows: number) => (c: Call) => {
+    const [from, to] = c.range!;
+    return { data: all.slice(from, Math.min(to + 1, from + maxRows)), error: null };
+  };
+
   it("pages through every job in a stable order, reading only the columns the rule needs", async () => {
-    const calls = fakeSupabase((c) => {
-      const [from] = c.range!;
-      const n = from === 0 ? 1000 : 3;
-      return { data: Array.from({ length: n }, (_, i) => ({ ...ROW, id: `job_${from + i}` })), error: null };
-    });
+    const calls = fakeSupabase(pages(1000));
     const jobs = await listVisitHistory();
     expect(jobs).toHaveLength(1003);
     expect(calls.map((c) => c.range)).toEqual([
       [0, 999],
       [1000, 1999],
+      [1003, 2002],
     ]);
     expect(calls[0].order).toEqual(["id", { ascending: true }]);
     expect(calls[0].select).not.toMatch(/(^|, )raw(,|$)/);
+    expect(new Set(jobs.map((j) => j.id)).size).toBe(1003);
     expect(jobs[0]).toEqual({
       id: "job_0",
       customerId: "cus_1",
@@ -89,6 +94,12 @@ describe("listVisitHistory", () => {
       description: "Annual boiler service",
       jobType: "Boiler Maintenance",
     });
+  });
+
+  it("still reads every job when the server returns fewer rows per page than asked", async () => {
+    fakeSupabase(pages(400));
+    const jobs = await listVisitHistory();
+    expect(jobs.map((j) => j.id)).toEqual(all.map((r) => r.id));
   });
 
   it("throws on a query error", async () => {

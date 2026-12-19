@@ -13,6 +13,15 @@ import { HcpCustomer, HcpEmployee, HcpJob, HcpEstimate, HcpInvoice, HcpLead, Hcp
 
 const BASE_URL = "https://api.housecallpro.com";
 
+const LINE_ITEMS_TIMEOUT_MS = 10_000;
+
+export interface LineItemsInspection {
+  status: number;
+  topLevelKeys: string[];
+  firstItemKeys: string[];
+  items: HcpLineItem[];
+}
+
 export class HcpRequestError extends Error {
   constructor(
     readonly status: number,
@@ -106,18 +115,40 @@ export class HousecallClient {
   // so the cron only asks for jobs that are new or changed since their line
   // items were last fetched (src/lib/sync/lineItems.ts). The spec returns
   // { url, data: [...] } with no paging. Throws HcpRequestError so a caller can
-  // tell a deleted job (404) or a rate limit (429) from other failures.
-  async listJobLineItems(jobId: string): Promise<HcpLineItem[]> {
+  // tell a deleted job (404) or a rate limit (429) from other failures. Times
+  // out after 10s, or sooner if the caller has less time left: Node's fetch
+  // has no timeout of its own, and one stalled socket would hold the cron.
+  async listJobLineItems(jobId: string, opts: { timeoutMs?: number } = {}): Promise<HcpLineItem[]> {
+    const res = await this.fetchJobLineItems(jobId, opts.timeoutMs);
+    if (!res.ok) {
+      throw new HcpRequestError(res.status, `Housecall Pro API error ${res.status} on ${res.path}: ${res.text}`);
+    }
+    return res.items;
+  }
+
+  // The same request, reporting the response's shape instead of throwing on a
+  // bad status. For the backfill's dry run, so the owner can check the live
+  // endpoint answers the way housecall.v1.yaml says before storing anything.
+  async inspectJobLineItems(jobId: string): Promise<LineItemsInspection> {
+    const res = await this.fetchJobLineItems(jobId);
+    return { status: res.status, topLevelKeys: res.topLevelKeys, firstItemKeys: res.firstItemKeys, items: res.items };
+  }
+
+  private async fetchJobLineItems(jobId: string, timeoutMs?: number) {
     const path = `/jobs/${encodeURIComponent(jobId)}/line_items`;
+    const ms = Math.max(1, Math.min(LINE_ITEMS_TIMEOUT_MS, timeoutMs ?? LINE_ITEMS_TIMEOUT_MS));
     const res = await fetch(`${BASE_URL}${path}`, {
       headers: { Authorization: `Bearer ${this.apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(ms),
     });
     if (!res.ok) {
-      throw new HcpRequestError(res.status, `Housecall Pro API error ${res.status} on ${path}: ${await res.text()}`);
+      return { ok: false, status: res.status, path, text: await res.text(), items: [], topLevelKeys: [], firstItemKeys: [] };
     }
     const json = await res.json();
-    const items = json?.data ?? json?.line_items ?? [];
-    return Array.isArray(items) ? (items as HcpLineItem[]) : [];
+    const raw = json?.data ?? json?.line_items ?? [];
+    const items = Array.isArray(raw) ? (raw as HcpLineItem[]) : [];
+    const keys = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : []);
+    return { ok: true, status: res.status, path, text: "", items, topLevelKeys: keys(json), firstItemKeys: keys(items[0]) };
   }
 
   // Targeted paid-invoice poll (spec: "Targeted invoice polling"). The generic
