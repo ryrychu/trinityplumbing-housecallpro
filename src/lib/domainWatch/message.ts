@@ -54,14 +54,42 @@ function onHold(s: DomainState): boolean {
   return has(s, "client hold") || has(s, "server hold");
 }
 
+/**
+ * The expiry date moved to `year`, same month, day and time. A Feb 29 date
+ * becomes Feb 28 in a non-leap year (setUTCFullYear would roll it to Mar 1).
+ */
+function inYear(exp: Date, year: number): Date {
+  const month = exp.getUTCMonth();
+  const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(
+    Date.UTC(
+      year,
+      month,
+      Math.min(exp.getUTCDate(), daysInMonth),
+      exp.getUTCHours(),
+      exp.getUTCMinutes(),
+      exp.getUTCSeconds(),
+      exp.getUTCMilliseconds()
+    )
+  );
+}
+
 /** The most recent anniversary of the expiry date that is not in the future. */
-function lastExpiryAnniversary(s: DomainState, now: Date): Date | null {
+export function lastExpiryAnniversary(s: DomainState, now: Date): Date | null {
   const exp = ms(s.expiresAt);
   if (exp === null) return null;
-  const d = new Date(exp);
-  d.setUTCFullYear(now.getUTCFullYear());
-  if (d.getTime() > now.getTime()) d.setUTCFullYear(now.getUTCFullYear() - 1);
-  return d;
+  const d = inYear(new Date(exp), now.getUTCFullYear());
+  return d.getTime() > now.getTime() ? inYear(new Date(exp), now.getUTCFullYear() - 1) : d;
+}
+
+/**
+ * The registry itself shows the name past expiry: the expiry date is behind
+ * us, or "auto renew period" is listed. The other signals (a roll-forward, a
+ * recent anniversary) are inferred from dates and could be an on-time renewal.
+ */
+function expiryConfirmed(cur: DomainState, now: Date): boolean {
+  const exp = ms(cur.expiresAt);
+  return (exp !== null && exp < now.getTime()) || has(cur, "auto renew period");
 }
 
 /**
@@ -100,7 +128,11 @@ export function phaseOf(prev: DomainState | null, cur: DomainState, now: Date): 
   // "redemption period" for the whole 30 days.
   if (has(cur, "redemption period")) return "redemption";
   if (has(cur, "pending delete")) return "pending_delete";
-  if (expirySignal(prev, cur, now) !== null) return onHold(cur) ? "expired_hold" : "maybe_expired";
+  if (expirySignal(prev, cur, now) !== null) {
+    // "Expired and not renewed" needs both the registry showing it past expiry
+    // and a hold. A hold with only an inferred expiry stays "may have expired".
+    return onHold(cur) && expiryConfirmed(cur, now) ? "expired_hold" : "maybe_expired";
+  }
   if (onHold(cur)) return "hold";
   return "registered";
 }
@@ -178,7 +210,9 @@ function meaning(prev: DomainState | null, cur: DomainState, now: Date): string 
       );
     case "maybe_expired":
       return (
-        `It may have expired: ${why}. When a name expires the registry moves the expiry date forward a ` +
+        `It may have expired: ${why}` +
+        (onHold(cur) ? ", and the registrar has put it on hold, so any website or email on it has stopped working" : "") +
+        ". When a name expires the registry moves the expiry date forward a " +
         "year by itself, so the new date does not prove the owner renewed. If they did not, the name is " +
         "in the registrar's hands and GoDaddy may list it in its expired-domain auction, usually 3 to 5 " +
         "weeks after expiry. Check GoDaddy Auctions now."

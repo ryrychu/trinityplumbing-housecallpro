@@ -12,7 +12,7 @@
 // stale checked_at is the sign the lookups are failing.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { postSlack, slackAlertsEnabled } from "@/lib/slack/client";
-import { lookupDomain, SUPPORTED_TLDS, tldOf, type DomainState } from "./rdap";
+import { lookupDomain, type DomainState } from "./rdap";
 import { buildMessage, sameState } from "./message";
 
 const TABLE = "domain_watch";
@@ -20,9 +20,11 @@ const DEFAULT_DOMAINS = ["trinityplumbingandhvac.com"];
 // A watch list, not a portfolio scan: each domain is one sequential lookup
 // with a 10s timeout inside one function run.
 const MAX_DOMAINS = 20;
-// Letters, digits and hyphens per label, at least two labels. Rejects URLs,
-// paths and anything else that should not be pasted into the RDAP URL.
-const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+// Exactly one label plus .com or .net. Subdomains are refused: Verisign answers
+// www.<name>.com with the same 404 as a free name (verified live), which would
+// post a false "Register it today". Also rejects URLs, paths and anything else
+// that should not be pasted into the RDAP URL.
+const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(com|net)$/;
 
 export type StoredRow = {
   domain: string;
@@ -57,11 +59,7 @@ export function watchedDomains(): string[] {
     const d = entry.trim().toLowerCase().replace(/\.$/, "");
     if (!d) continue;
     if (!DOMAIN_RE.test(d)) {
-      console.warn(`[domain-watch] skipped '${entry.trim()}': not a plain domain name`);
-      continue;
-    }
-    if (!SUPPORTED_TLDS.has(tldOf(d))) {
-      console.warn(`[domain-watch] skipped '${d}': only .com and .net can be checked reliably`);
+      console.warn(`[domain-watch] skipped '${entry.trim()}': not a plain .com or .net name (no subdomains)`);
       continue;
     }
     if (!out.includes(d)) out.push(d);

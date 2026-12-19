@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { buildMessage, phaseOf, sameState } from "../message";
+import { buildMessage, lastExpiryAnniversary, phaseOf, sameState } from "../message";
 import { UNREGISTERED, type DomainState } from "../rdap";
 
 const NOW = new Date("2026-12-19T15:00:00Z");
@@ -46,10 +46,36 @@ describe("phaseOf", () => {
       state({ expiresAt: "2027-06-01T00:00:00.000Z" }),
       "maybe_expired",
     ],
+    ["expiry date passed, with client hold", null, state({ statuses: ["client hold"], expiresAt: "2026-12-01T05:00:00.000Z" }), "expired_hold"],
+    // Future expiry inside the 45-day anniversary window: inferred, so not certain even with a hold.
+    ["live record with client hold", null, { ...LIVE, statuses: [...LIVE.statuses, "client hold"] }, "maybe_expired"],
     ["on hold, no expiry sign", null, state({ statuses: ["client hold"] }), "hold"],
     ["normal", null, state(), "registered"],
   ])("%s", (_label, prev, cur, phase) => {
     expect(phaseOf(prev, cur, NOW)).toBe(phase);
+  });
+});
+
+describe("lastExpiryAnniversary", () => {
+  const leap = state({ expiresAt: "2028-02-29T12:00:00.000Z" });
+
+  it("clamps a Feb 29 expiry to Feb 28 in a non-leap year", () => {
+    expect(lastExpiryAnniversary(leap, new Date("2027-03-15T00:00:00Z"))?.toISOString()).toBe("2027-02-28T12:00:00.000Z");
+  });
+
+  it("keeps Feb 29 in a leap year", () => {
+    expect(lastExpiryAnniversary(leap, new Date("2028-03-10T00:00:00Z"))?.toISOString()).toBe("2028-02-29T12:00:00.000Z");
+  });
+
+  it("goes back a year when this year's date is still ahead", () => {
+    expect(lastExpiryAnniversary(LIVE, NOW)?.toISOString()).toBe("2026-12-08T14:23:46.000Z");
+    expect(lastExpiryAnniversary(leap, new Date("2027-01-10T00:00:00Z"))?.toISOString()).toBe("2026-02-28T12:00:00.000Z");
+  });
+
+  it("a Feb 29 expiry is flagged from Feb 28, not Mar 1, in a non-leap year", () => {
+    // Mar 1, 2027 00:00 UTC: Feb 28 noon was half a day ago.
+    const text = buildMessage(D, null, leap, new Date("2027-03-01T00:00:00Z"));
+    expect(text).toMatch(/its yearly expiry date \(Feb 28, 2027\) passed today/);
   });
 });
 
@@ -159,6 +185,22 @@ describe("buildMessage", () => {
     const text = buildMessage(D, state(), state({ statuses: ["auto renew period", "client hold"] }), NOW);
     expect(text).toMatch(/has expired and not been renewed/);
     expect(text).toMatch(/on hold/);
+  });
+
+  it("hold with a future expiry inside the anniversary window: 'may have expired' plus the hold", () => {
+    const text = buildMessage(D, LIVE, { ...LIVE, statuses: [...LIVE.statuses, "client hold"].sort() }, NOW);
+    expect(text).toMatch(/may have expired: its yearly expiry date \(Dec 8, 2026\) passed 11 days ago, and the registrar has put it on hold/);
+    expect(text).not.toMatch(/has expired and not been renewed/);
+  });
+
+  it("hold with the expiry date passed: says it expired and was not renewed", () => {
+    const text = buildMessage(
+      D,
+      state(),
+      state({ statuses: ["client hold"], expiresAt: "2026-12-01T05:00:00.000Z" }),
+      NOW
+    );
+    expect(text).toMatch(/has expired and not been renewed: its expiry date \(Dec 1, 2026\) has passed/);
   });
 
   it("expiry rolled forward after the old date passed: not proof of renewal", () => {

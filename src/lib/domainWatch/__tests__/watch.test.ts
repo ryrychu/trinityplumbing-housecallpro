@@ -95,6 +95,14 @@ describe("watchedDomains", () => {
     expect(watchedDomains()).toEqual(["example.com"]);
   });
 
+  it("skips subdomains, with a log line (Verisign answers them with a not-found 404)", () => {
+    vi.stubEnv("DOMAIN_WATCH_DOMAINS", `www.${D},${D},mail.example.net,a.b.c.com`);
+    expect(watchedDomains()).toEqual([D]);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(`www.${D}`));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("mail.example.net"));
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("a.b.c.com"));
+  });
+
   it("skips endings other than .com and .net, with a log line", () => {
     vi.stubEnv("DOMAIN_WATCH_DOMAINS", "example.org,example.com,example.co.uk,example.net");
     expect(watchedDomains()).toEqual(["example.com", "example.net"]);
