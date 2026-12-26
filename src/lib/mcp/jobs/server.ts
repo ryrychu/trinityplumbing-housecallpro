@@ -534,7 +534,7 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
     "list_service_follow_ups",
     {
       title: "Service follow-ups",
-      description: `Customers Trinity hasn't been back to: every customer location whose last visit (a completed install, repair, maintenance or service call job, or one whose scheduled date has passed; canceled jobs don't count) was more than ${FOLLOW_UP_DEFAULT_MONTHS} months ago, or the number of months asked for, with no visit since and nothing booked or waiting to be scheduled. Use it to find missed service and maintenance, so someone can call and book them, or set up recurring appointments. Each row has the customer's name, phone, the address, and the last job's date, type, description and status. Most recently lapsed first, ${FOLLOW_UP_LIMIT} at a time: total says how many there are, and nextOffset is the offset for the next ${FOLLOW_UP_LIMIT}. ${SOURCE_NOTE}`,
+      description: `Customers Trinity hasn't been back to: every customer location whose last visit (a completed install, repair, maintenance or service call job, or one whose scheduled date has passed; canceled jobs don't count) was more than ${FOLLOW_UP_DEFAULT_MONTHS} months ago, or the number of months asked for, with no visit since and nothing booked or waiting to be scheduled. Customers marked do not contact (DNC) are left out; doNotContactLeftOut counts those locations. Use it to find missed service and maintenance, so someone can call and book them, or set up recurring appointments. Each row has the customer's name, phone, the address, and the last job's date, type, description and status. Most recently lapsed first, ${FOLLOW_UP_LIMIT} at a time: total says how many there are, and nextOffset is the offset for the next ${FOLLOW_UP_LIMIT}. ${SOURCE_NOTE}`,
       inputSchema: {
         months: z
           .number()
@@ -565,18 +565,24 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
       const skip = offset ?? 0;
       const now = deps.now();
       try {
-        const lapsed = findLapsedLocations(await deps.listVisitHistory(), now, span, service);
-        const page = lapsed.slice(skip, skip + FOLLOW_UP_LIMIT);
-        const ids = Array.from(new Set(page.map((l) => l.customerId)));
+        const history = await deps.listVisitHistory();
+        const found = findLapsedLocations(history, now, span, service);
+        // Looked up for every row, not just this page, so customers who must
+        // not be contacted are out before anything is counted or paged.
+        const ids = Array.from(new Set(found.map((l) => l.customerId)));
         const customers = new Map(
           (ids.length > 0 ? await deps.getFollowUpCustomers(ids) : []).map((c) => [c.id, c])
         );
+        const noted = new Set(history.filter((j) => j.doNotContact).map((j) => j.customerId));
+        const lapsed = found.filter((l) => !noted.has(l.customerId) && !customers.get(l.customerId)?.doNotContact);
+        const page = lapsed.slice(skip, skip + FOLLOW_UP_LIMIT);
         const next = skip + page.length;
         return await ok(deps, ["jobs", "customers"], {
           months: span,
           cutoffDate: localDateKey(monthsBefore(now, span)),
           service: service ?? null,
           total: lapsed.length,
+          doNotContactLeftOut: found.length - lapsed.length,
           offset: skip,
           count: page.length,
           truncated: next < lapsed.length,

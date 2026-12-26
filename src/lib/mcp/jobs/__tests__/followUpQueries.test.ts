@@ -96,6 +96,14 @@ describe("listVisitHistory", () => {
     });
   });
 
+  it("flags a do-not-contact note without returning it", async () => {
+    const rows = [{ ...ROW, id: "a", notes: "DNC per owner" }, { ...ROW, id: "b", notes: "Dog in yard" }];
+    fakeSupabase((c) => ({ data: rows.slice(c.range![0]), error: null }));
+    const jobs = await listVisitHistory();
+    expect(jobs.map((j) => j.doNotContact ?? false)).toEqual([true, false]);
+    expect(JSON.stringify(jobs)).not.toMatch(/per owner|Dog/);
+  });
+
   it("still reads every job when the server returns fewer rows per page than asked", async () => {
     fakeSupabase(pages(400));
     const jobs = await listVisitHistory();

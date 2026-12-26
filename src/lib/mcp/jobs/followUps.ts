@@ -26,6 +26,9 @@
 //   - the same customer has a visit inside the window, or a booked job, with
 //     no address at all: it can't be placed, so it counts for every location.
 // A customer whose jobs have no address at all is listed as one row.
+//
+// Customers marked do not contact ("DNC") are dropped by the tool itself,
+// because the mark is on the customer record, which this file never sees.
 import { isCanceledJob } from "@/lib/dashboard/queries";
 
 export interface VisitJob {
@@ -39,6 +42,7 @@ export interface VisitJob {
   city: string | null;
   description: string | null;
   jobType: string | null;
+  doNotContact?: boolean; // a note or description on the job says so
 }
 
 export interface LapsedLocation {
