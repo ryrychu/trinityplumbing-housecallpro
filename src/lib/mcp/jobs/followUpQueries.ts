@@ -33,7 +33,14 @@ export interface FollowUpCustomer {
   lastName: string | null;
   company: string | null;
   phone: string | null;
+  // The name, tags or customer notes say not to contact them.
+  doNotContact?: boolean;
 }
+
+// HCP has no field for this. Trinity writes "(DNC)" in the first name, and
+// sometimes spells it out in a note.
+const DO_NOT_CONTACT = /\bd\.?n\.?c\b|\b(?:do\s+not|don['\u2019]?t)\s+(?:contact|call|text|e-?mail)\b/i;
+export const saysDoNotContact = (...texts: (string | null | undefined)[]) => texts.some((t) => !!t && DO_NOT_CONTACT.test(t));
 
 export async function listVisitHistory(): Promise<VisitJob[]> {
   const supabase = getSupabaseServerClient();
@@ -80,7 +87,7 @@ export async function getFollowUpCustomers(ids: string[]): Promise<FollowUpCusto
   for (let i = 0; i < ids.length; i += ID_CHUNK) {
     const { data, error } = await supabase
       .from("customers")
-      .select("id, first_name, last_name, company, phone, home:raw->>home_number, work:raw->>work_number")
+      .select("id, first_name, last_name, company, phone, tags, notes, home:raw->>home_number, work:raw->>work_number")
       .in("id", ids.slice(i, i + ID_CHUNK));
     if (error) throw new Error(`follow-up query failed: ${error.message}`);
     for (const r of (data ?? []) as unknown as Array<{
@@ -91,6 +98,8 @@ export async function getFollowUpCustomers(ids: string[]): Promise<FollowUpCusto
       phone: string | null;
       home: string | null;
       work: string | null;
+      tags: string[] | null;
+      notes: string | null;
     }>) {
       out.push({
         id: r.id,
@@ -98,6 +107,7 @@ export async function getFollowUpCustomers(ids: string[]): Promise<FollowUpCusto
         lastName: r.last_name,
         company: r.company,
         phone: r.phone?.trim() || r.home?.trim() || r.work?.trim() || null,
+        doNotContact: saysDoNotContact(r.first_name, r.last_name, r.company, r.notes, ...(r.tags ?? [])),
       });
     }
   }

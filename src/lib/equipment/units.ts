@@ -265,6 +265,9 @@ function unitsAt(place: Place, unplacedJobs: EquipmentJob[], now: Date): Unit[] 
         u.evidence.push(ev);
         touched.push(u);
         if (f.several) u.reasons.push({ date: null, text: "The job may have installed more than one of these." });
+        if (f.versions) {
+          u.reasons.push({ date: null, text: `One job names ${f.versions.join(" and ")}: one unit written two ways, or two units.` });
+        }
         if (same[0]) continue;
         for (const old of before) {
           if (compatible(old.ref, f.ref) && old.installedOn) {

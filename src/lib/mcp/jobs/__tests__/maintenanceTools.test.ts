@@ -7,6 +7,7 @@ vi.mock("@/lib/supabase/client", () => ({ getSupabaseServerClient: supabaseMock 
 import type { EquipmentJob } from "@/lib/equipment/units";
 import { canSeeMaintenance } from "../deps";
 import { loadEquipmentHistory, type EquipmentHistory } from "../equipmentQueries";
+import { saysDoNotContact } from "../followUpQueries";
 import { excerpt, redact } from "../maintenanceTools";
 import { connect, stubDeps, text } from "./fixtures";
 
@@ -36,7 +37,7 @@ const history = (jobs: EquipmentJob[], over: Partial<EquipmentHistory> = {}): Eq
   ...over,
 });
 const customers = async (ids: string[]) =>
-  ids.map((id) => ({ id, firstName: "Pat", lastName: id, company: null, phone: "5185550142" }));
+  ids.map((id) => ({ id, firstName: "Pat", lastName: id, company: null, phone: "5185550142", doNotContact: id.startsWith("cus_dnc") }));
 
 async function call(name: string, args: Record<string, unknown>, h: EquipmentHistory) {
   const { deps } = stubDeps({ loadEquipmentHistory: async () => h, getFollowUpCustomers: customers });
@@ -90,7 +91,7 @@ describe("list_maintenance_opportunities", () => {
   it("lists overdue units ready for a call, most overdue first, and counts the rest", async () => {
     const body = await call("list_maintenance_opportunities", {}, history(MIXED));
     expect(body.opportunities.map((o: { customerId: string }) => o.customerId)).toEqual(["cus_boiler", "cus_tankless", "cus_serviced"]);
-    expect(body.totals).toEqual({ unitsFound: 6, reviewForOutreach: 3, alreadyScheduled: 1, needsReview: 1, removedUnits: 0 });
+    expect(body.totals).toEqual({ unitsFound: 6, reviewForOutreach: 3, alreadyScheduled: 1, needsReview: 1, doNotContact: 0, removedUnits: 0 });
     expect(body.coverage).toEqual({ complete: true, jobsChecked: 8, jobsMissingLineItems: 0, earliestJob: "2019-03-04" });
     expect(body.opportunities[1]).toMatchObject({
       customer: "Pat cus_tankless",
@@ -126,6 +127,36 @@ describe("list_maintenance_opportunities", () => {
     expect(body.opportunities).toHaveLength(1);
     expect(body.opportunities[0].reviewReasons.join()).toMatch(/don't give a model/);
     expect(body.opportunities[0]).not.toHaveProperty("phone");
+  });
+
+  it("keeps customers who must not be contacted off every call list", async () => {
+    const jobs = [
+      ...MIXED,
+      job("dnc", "2024-01-10", "Install Navien NPE-240A"),
+      job("noted", "2024-01-10", "Install Navien NPE-240A"),
+      job("noted2", "2024-06-10", "Faucet repair", {
+        customerId: "cus_noted",
+        segments: [{ source: "job note", text: "Do not contact this customer" }],
+      }),
+    ];
+    for (const include of ["outreach", "needs_review", "scheduled"]) {
+      const body = await call("list_maintenance_opportunities", { include }, history(jobs));
+      expect(body.totals).toMatchObject({ reviewForOutreach: 3, doNotContact: 2 });
+      expect(JSON.stringify(body.opportunities)).not.toMatch(/cus_dnc|cus_noted/);
+    }
+    const all = await call("list_maintenance_opportunities", { include: "all" }, history(jobs));
+    const one = await call("get_equipment_history", { customerId: "cus_dnc" }, history(jobs));
+    const rows = all.opportunities.filter((o: { doNotContact?: boolean }) => o.doNotContact);
+    expect(rows).toHaveLength(2);
+    for (const row of [...rows, ...one.units]) {
+      expect(row.recommendedAction).toBe("do_not_contact");
+      expect(row).not.toHaveProperty("phone");
+    }
+  });
+
+  it("knows the ways the records say it", () => {
+    for (const t of ["(DNC) Pat", "DNC", "D.N.C.", "do not call", "Don't contact"]) expect(saysDoNotContact(t), t).toBe(true);
+    for (const t of ["Pat Duncan", "Do not use side door", "Call first", null, ""]) expect(saysDoNotContact(t), String(t)).toBe(false);
   });
 
   it("pages through everything exactly once", async () => {

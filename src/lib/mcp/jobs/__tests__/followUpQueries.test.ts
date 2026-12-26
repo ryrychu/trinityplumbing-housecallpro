@@ -128,6 +128,22 @@ describe("getFollowUpCustomers", () => {
     expect(customers.map((c) => c.phone)).toEqual(["5185550142", "5185550199"]);
   });
 
+  it("flags do-not-contact from the name, tags or notes, without returning the note", async () => {
+    const row = { last_name: "Example", company: null, phone: null, home: null, work: null, tags: [], notes: null };
+    fakeSupabase(() => ({
+      data: [
+        { ...row, id: "a", first_name: "(DNC) Pat" },
+        { ...row, id: "b", first_name: "Pat", tags: ["Do Not Contact"] },
+        { ...row, id: "c", first_name: "Pat", notes: "Do not call" },
+        { ...row, id: "d", first_name: "Pat", notes: "Dog in yard" },
+      ],
+      error: null,
+    }));
+    const found = await getFollowUpCustomers(["a", "b", "c", "d"]);
+    expect(found.map((c) => c.doNotContact)).toEqual([true, true, true, false]);
+    expect(JSON.stringify(found)).not.toContain("Dog");
+  });
+
   it("looks ids up in chunks", async () => {
     const calls = fakeSupabase(() => ({ data: [], error: null }));
     await getFollowUpCustomers(Array.from({ length: 250 }, (_, i) => `cus_${i}`));

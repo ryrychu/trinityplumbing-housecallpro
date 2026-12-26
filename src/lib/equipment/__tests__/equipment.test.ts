@@ -187,6 +187,18 @@ describe("telling units apart", () => {
     expect(rows).toEqual([["NPE-240A", "overdue", "review_for_outreach"]]);
   });
 
+  it("counts two versions of one model on one job once, for review", () => {
+    const [o, ...rest] = run(job("2021-06-21", ["Furnish and install Navien NCB-H 210 boiler. Install new Navien NCB-E 210 boiler"]));
+    expect(rest).toEqual([]);
+    expect(modelName(o.unit.ref)).toBe("NCB-210");
+    expect(o).toMatchObject({ state: "overdue", action: "insufficient_evidence" });
+    expect(o.reasons.join()).toMatch(/NCB-210[HE] and NCB-210[HE]/);
+    // A replacement, two sizes, and a service of both stay separate.
+    expect(summary(job("2021-06-21", ["Replaced Navien NPE-210A with Navien NPE-210A2"])).map((r) => r[0])).toEqual(["NPE-210A2"]);
+    expect(run(job("2021-06-21", ["Install Navien NPE-210A", "Install Navien NPE-240A"]))).toHaveLength(2);
+    expect(run(job("2021-06-21", ["Descale Navien NPE-240A", "Descale Navien NPE-240S"]))).toHaveLength(2);
+  });
+
   it("flags a second installation of the same model, and a quantity of two", () => {
     const again = run(job("2020-05-01", ["Install Navien NPE-240A"]), job("2024-05-01", ["Install Navien NPE-240A"]));
     expect(again.map((o) => o.action)).toEqual(["insufficient_evidence", "insufficient_evidence"]);

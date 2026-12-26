@@ -9,7 +9,7 @@ import { modelName } from "@/lib/equipment/classify";
 import { assess, findUnits, intervalMonths, type Evidence, type Opportunity, type Unit } from "@/lib/equipment/units";
 import type { MirrorResource } from "@/lib/mobile/mirrorFreshness";
 import type { EquipmentHistory } from "./equipmentQueries";
-import type { FollowUpCustomer } from "./followUpQueries";
+import { saysDoNotContact, type FollowUpCustomer } from "./followUpQueries";
 import { streetCore } from "./followUps";
 import { customerName, formatAddress } from "./search";
 
@@ -27,7 +27,7 @@ const EXCERPT_MAX = 160;
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 
 export const MAINTENANCE_INSTRUCTIONS =
-  " For Navien or other equipment that is due or overdue for maintenance, use list_maintenance_opportunities: it works per unit and only an installation or real maintenance counts, so prefer it over list_service_follow_ups (which counts any visit) whenever equipment or maintenance is mentioned. Use get_equipment_history to explain one customer's units. Always tell the user how many units need review and pass on any coverage warning. These are lists for a person to check: never say a customer has been contacted or booked, and never say a customer isn't on a service plan, because the records don't show it.";
+  " For Navien or other equipment that is due or overdue for maintenance, use list_maintenance_opportunities: it works per unit and only an installation or real maintenance counts, so prefer it over list_service_follow_ups (which counts any visit) whenever equipment or maintenance is mentioned. Use get_equipment_history to explain one customer's units. Always tell the user how many units need review and pass on any coverage warning. These are lists for a person to check: never suggest contacting a customer marked doNotContact, never say a customer has been contacted or booked, and never say a customer isn't on a service plan, because the records don't show it.";
 
 const SERVICE_PLAN_NOTE = "Housecall Pro's API doesn't share service plans; check the customer's plan in Housecall Pro before calling.";
 
@@ -80,9 +80,16 @@ function keyEvidence(u: Unit): Evidence[] {
   return [...u.evidence].sort((a, b) => sets(b) - sets(a) || (b.date ?? "").localeCompare(a.date ?? ""));
 }
 
-function unitRow(o: Opportunity, c: FollowUpCustomer | undefined, origin: string, evidenceLimit: number) {
+// Job notes say it too, and one note covers the customer's every unit.
+function jobsSayDoNotContact(h: EquipmentHistory): Set<string> {
+  return new Set(
+    h.jobs.filter((j) => j.customerId && saysDoNotContact(...j.segments.map((s) => s.text))).map((j) => j.customerId!)
+  );
+}
+
+function unitRow(o: Opportunity, c: FollowUpCustomer | undefined, doNotContact: boolean, origin: string, evidenceLimit: number) {
   const u = o.unit;
-  const callable = o.action === "review_for_outreach" && o.state !== "not_due" && !u.retired;
+  const callable = !doNotContact && o.action === "review_for_outreach" && o.state !== "not_due" && !u.retired;
   const bookings = [...u.bookings].sort((a, b) => (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   return {
     customerId: u.customerId,
@@ -104,8 +111,11 @@ function unitRow(o: Opportunity, c: FollowUpCustomer | undefined, origin: string
     dueState: o.state,
     overdueDays: o.overdueDays,
     upcomingAppointments: bookings.map((b) => ({ ...b, link: jobLink(origin, b.jobId) })),
-    recommendedAction: u.retired ? "none" : o.state === "not_due" && o.action === "review_for_outreach" ? "not_due_yet" : o.action,
-    reviewReasons: u.retired ? ["The records say this unit was removed."] : o.reasons,
+    recommendedAction: u.retired ? "none" : doNotContact ? "do_not_contact" : o.state === "not_due" && o.action === "review_for_outreach" ? "not_due_yet" : o.action,
+    ...(doNotContact && { doNotContact: true }),
+    reviewReasons: u.retired
+      ? ["The records say this unit was removed."]
+      : [...(doNotContact ? ["The records say not to contact this customer."] : []), ...o.reasons],
     evidence: keyEvidence(u)
       .slice(0, evidenceLimit)
       .map((e) => ({ jobId: e.jobId, date: e.date, event: e.event, source: e.source, text: excerpt(e.text), link: jobLink(origin, e.jobId) })),
@@ -150,7 +160,7 @@ export function registerMaintenanceTools(server: McpServer, deps: MaintenanceDep
     "list_maintenance_opportunities",
     {
       title: "Maintenance opportunities",
-      description: `Navien tankless water heaters and boilers that are overdue or coming due for maintenance, one row per unit, for Dave and Ella to review. The due date runs from the installation or the last real maintenance (descale, flush, tune-up, annual service); repairs and other visits don't reset it. By default it lists overdue units ready for a call; totals also count units already scheduled and units whose records need a person to check (include "needs_review" to see those). Each row has the customer, location, model, dates, any booking, the evidence with links, and a recommended action. ${OPPORTUNITY_PAGE} at a time, most overdue first. Read-only: it contacts no one and books nothing.`,
+      description: `Navien tankless water heaters and boilers that are overdue or coming due for maintenance, one row per unit, for Dave and Ella to review. The due date runs from the installation or the last real maintenance (descale, flush, tune-up, annual service); repairs and other visits don't reset it. By default it lists overdue units ready for a call; totals also count units already scheduled and units whose records need a person to check (include "needs_review" to see those). Customers marked do not contact (DNC) are left out and only counted. Each row has the customer, location, model, dates, any booking, the evidence with links, and a recommended action. ${OPPORTUNITY_PAGE} at a time, most overdue first. Read-only: it contacts no one and books nothing.`,
       inputSchema: {
         manufacturer: z.string().trim().min(1).max(40).optional().describe("Defaults to Navien, the only one tracked so far."),
         equipment: z.enum(["any", "tankless", "boiler"]).optional().describe("'boiler' includes combi boilers. Defaults to any."),
@@ -195,7 +205,13 @@ export function registerMaintenanceTools(server: McpServer, deps: MaintenanceDep
             (o.state === "overdue" && window !== "due_soon") ||
             (o.state === "due_soon" && window !== "overdue")
         );
-        const of = (action: Opportunity["action"]) => due.filter((o) => o.action === action);
+        // Looked up for every due unit, not just this page: customers who must
+        // not be contacted come out of the lists before they are counted.
+        const ids = Array.from(new Set(due.map((o) => o.unit.customerId)));
+        const customers = new Map((ids.length > 0 ? await deps.getFollowUpCustomers(ids) : []).map((c) => [c.id, c]));
+        const noted = jobsSayDoNotContact(history);
+        const blocked = (o: Opportunity) => noted.has(o.unit.customerId) || customers.get(o.unit.customerId)?.doNotContact === true;
+        const of = (action: Opportunity["action"]) => due.filter((o) => o.action === action && !blocked(o));
         const lists = {
           outreach: of("review_for_outreach"),
           scheduled: of("already_scheduled"),
@@ -206,8 +222,6 @@ export function registerMaintenanceTools(server: McpServer, deps: MaintenanceDep
           (a, b) => (a.nextDue ?? "9999").localeCompare(b.nextDue ?? "9999") || a.unit.customerId.localeCompare(b.unit.customerId)
         );
         const page = chosen.slice(skip, skip + OPPORTUNITY_PAGE);
-        const ids = Array.from(new Set(page.map((o) => o.unit.customerId)));
-        const customers = new Map((ids.length > 0 ? await deps.getFollowUpCustomers(ids) : []).map((c) => [c.id, c]));
         const next = skip + page.length;
         return await ok({
           today: localDateKey(now),
@@ -219,6 +233,7 @@ export function registerMaintenanceTools(server: McpServer, deps: MaintenanceDep
             reviewForOutreach: lists.outreach.length,
             alreadyScheduled: lists.scheduled.length,
             needsReview: lists.needs_review.length,
+            doNotContact: due.filter(blocked).length, // only listed with include "all", never with a phone number
             removedUnits: matching.length - inScope.length, // on record as removed, so never listed
           },
           total: chosen.length,
@@ -227,7 +242,7 @@ export function registerMaintenanceTools(server: McpServer, deps: MaintenanceDep
           ...(next < chosen.length && { nextOffset: next }),
           coverage: coverage(history),
           servicePlans: SERVICE_PLAN_NOTE,
-          opportunities: page.map((o) => unitRow(o, customers.get(o.unit.customerId), origin, EVIDENCE_ROWS)),
+          opportunities: page.map((o) => unitRow(o, customers.get(o.unit.customerId), blocked(o), origin, EVIDENCE_ROWS)),
         });
       } catch (err) {
         return fail("list_maintenance_opportunities", err);
@@ -261,6 +276,7 @@ export function registerMaintenanceTools(server: McpServer, deps: MaintenanceDep
           (u) => u.ref.manufacturer === maker.name && (!wanted || streetCore(u.street).startsWith(wanted))
         );
         const [c] = jobs.length > 0 ? await deps.getFollowUpCustomers([customerId]) : [];
+        const blocked = c?.doNotContact === true || jobsSayDoNotContact({ ...history, jobs }).size > 0;
         return await ok({
           found: jobs.length > 0,
           customerId,
@@ -273,7 +289,7 @@ export function registerMaintenanceTools(server: McpServer, deps: MaintenanceDep
                 ? "No jobs for that customer id. Use find_customer to look it up."
                 : `None of this customer's jobs${address ? " at that address" : ""} name ${maker.name} equipment.`,
           }),
-          units: units.map((u) => unitRow(assess(u, now, 30), c, origin, 20)),
+          units: units.map((u) => unitRow(assess(u, now, 30), c, blocked, origin, 20)),
         });
       } catch (err) {
         return fail("get_equipment_history", err);
