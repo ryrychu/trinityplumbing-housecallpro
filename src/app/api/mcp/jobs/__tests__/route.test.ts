@@ -1,5 +1,11 @@
 // @vitest-environment node
 import { describe, it, expect, vi, afterEach } from "vitest";
+// The signed-in user is whoever the bearer token names; the rest of the check is real.
+vi.mock("@/lib/mcp/auth", async (original) => ({
+  ...(await original<typeof import("@/lib/mcp/auth")>()),
+  supabaseClaimsVerifier: () => async (jwt: string) => ({ sub: jwt, role: "authenticated", client_id: "c1" }),
+}));
+
 import { POST, GET, DELETE } from "../route";
 import { GET as metadataGET } from "@/app/.well-known/oauth-protected-resource/api/mcp/jobs/route";
 import { serveMcp } from "@/lib/mcp/handler";
@@ -86,6 +92,25 @@ describe("/api/mcp/jobs with a valid token", () => {
     });
     const body = JSON.parse((await res.json()).result.content[0].text);
     expect(body.customers.map((c: { id: string }) => c.id)).toEqual(["cus_1"]);
+  });
+});
+
+describe("/api/mcp/jobs maintenance tools", () => {
+  const toolsFor = async (userId: string) => {
+    const res = await POST(rpc(LIST, `Bearer ${userId}`));
+    return (await res.json()).result.tools.map((t: { name: string }) => t.name) as string[];
+  };
+
+  it("reach only the users named in MCP_MAINTENANCE_USERS", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.stubEnv("MCP_JOBS_ENABLED", "true");
+    vi.stubEnv("MCP_MAINTENANCE_USERS", "u_dave:Dave,u_ella:Ella");
+    for (const user of ["u_dave", "u_ella"]) expect(await toolsFor(user)).toContain("list_maintenance_opportunities");
+    const tech = await toolsFor("u_tech");
+    expect(tech).toHaveLength(8);
+    expect(tech).not.toContain("list_maintenance_opportunities");
+    vi.stubEnv("MCP_MAINTENANCE_USERS", "");
+    expect(await toolsFor("u_dave")).toHaveLength(8);
   });
 });
 

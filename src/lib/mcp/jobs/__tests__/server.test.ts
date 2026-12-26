@@ -544,6 +544,36 @@ describe("search_jobs", () => {
   });
 });
 
+describe("search_jobs: pages and filters", () => {
+  const many = Array.from({ length: 70 }, (_, i) =>
+    jobCandidate({ id: `job_${i}`, scheduledStart: `2025-01-01T15:${String(i % 60).padStart(2, "0")}:00Z` })
+  );
+  const search = async (candidates: ReturnType<typeof jobCandidate>[], args: Record<string, unknown>) => {
+    const client = await connect(stubDeps({ findJobCandidates: async () => ({ candidates, capped: false }) }).deps);
+    return JSON.parse(text(await client.callTool({ name: "search_jobs", arguments: { query: "aviation", ...args } })));
+  };
+
+  it("gives the true total and the rest of the jobs on the next page", async () => {
+    const first = await search(many, {});
+    expect(first).toMatchObject({ total: 70, count: 50, nextOffset: 50, truncated: true });
+    const second = await search(many, { offset: 50 });
+    expect(second).toMatchObject({ total: 70, count: 20, offset: 50, truncated: false });
+    expect(second).not.toHaveProperty("nextOffset");
+    expect(new Set([...first.jobs, ...second.jobs].map((j: { id: string }) => j.id)).size).toBe(70);
+  });
+
+  it("filters by Eastern day and by completed", async () => {
+    const jobs = [
+      jobCandidate({ id: "late_dec", scheduledStart: "2025-01-01T03:00:00Z" }), // Dec 31, 10pm Eastern
+      jobCandidate({ id: "jan", scheduledStart: "2025-01-15T15:00:00Z" }),
+      jobCandidate({ id: "canceled", scheduledStart: "2025-01-16T15:00:00Z", workStatus: "user canceled" }),
+      jobCandidate({ id: "undated", scheduledStart: null }),
+    ];
+    const body = await search(jobs, { dateFrom: "2025-01-01", dateTo: "2025-01-31", completedOnly: true });
+    expect(body.jobs.map((j: { id: string }) => j.id)).toEqual(["jan"]);
+  });
+});
+
 describe("search_jobs: history fields", () => {
   it("finds jobs by line items, invoice items, tags and notes and says which field matched", async () => {
     const { deps } = stubDeps({

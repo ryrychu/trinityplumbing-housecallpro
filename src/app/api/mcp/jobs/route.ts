@@ -3,9 +3,9 @@
 //
 // Not covered by src/middleware.ts on purpose: ChatGPT has no cookie session.
 // Every request must carry a Supabase-issued OAuth access token instead.
-import { JOBS_RESOURCE, supabaseClaimsVerifier, type ClaimsVerifier } from "@/lib/mcp/auth";
+import { JOBS_RESOURCE, requestOrigin, supabaseClaimsVerifier, type ClaimsVerifier } from "@/lib/mcp/auth";
 import { methodNotAllowed, serveMcp } from "@/lib/mcp/handler";
-import { liveJobsDeps, mcpJobsEnabled } from "@/lib/mcp/jobs/deps";
+import { canSeeMaintenance, liveJobsDeps, mcpJobsEnabled } from "@/lib/mcp/jobs/deps";
 import { createJobsMcpServer } from "@/lib/mcp/jobs/server";
 
 export const runtime = "nodejs";
@@ -26,7 +26,13 @@ export async function POST(req: Request): Promise<Response> {
   }
   verify ??= supabaseClaimsVerifier();
   const deps = liveJobsDeps();
-  return serveMcp(req, { verify, resource: JOBS_RESOURCE, createServer: () => createJobsMcpServer(deps) });
+  return serveMcp(req, {
+    verify,
+    resource: JOBS_RESOURCE,
+    createServer: (caller) =>
+      createJobsMcpServer(deps, { maintenance: canSeeMaintenance(caller.userId), origin: requestOrigin(req) }),
+    describe: (caller) => ({ maintenance: canSeeMaintenance(caller.userId) }),
+  });
 }
 
 export async function GET(): Promise<Response> {

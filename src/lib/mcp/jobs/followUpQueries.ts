@@ -43,8 +43,8 @@ export async function listVisitHistory(): Promise<VisitJob[]> {
   // the end, and stepping by PAGE_SIZE would skip rows.
   for (let page = 0; ; page++) {
     if (page >= MAX_PAGES) {
-      console.error(`[mcp-jobs] job history stopped after ${MAX_PAGES} pages (${out.length} jobs); is range() being ignored?`);
-      break;
+      // A partial history would list customers who were served since.
+      throw new Error(`job history stopped after ${MAX_PAGES} pages (${out.length} jobs); is range() being ignored?`);
     }
     const { data, error } = await supabase
       .from("jobs")

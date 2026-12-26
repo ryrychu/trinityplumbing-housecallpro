@@ -102,7 +102,7 @@ describe("findJobCandidates", () => {
     expect(jobSearch.select).toContain("job_tags:raw->tags");
     expect(jobSearch.select).toContain("street:raw->address->>street");
     expect(jobSearch.select).toContain("on_my_way_at:raw->work_timestamps->>on_my_way_at");
-    expect(jobSearch.limit).toBe(200);
+    expect(jobSearch.limit).toBe(1000);
     expect(jobSearch.order).toEqual(["scheduled_start", { ascending: false, nullsFirst: false }]);
 
     const customerSearch = calls.find((c) => c.table === "customers" && c.or)!;
@@ -185,12 +185,12 @@ describe("findJobCandidates", () => {
     const li = calls.find((c) => c.table === "job_line_items")!;
     expect(li.or).toBe("name.ilike.%navien%,description.ilike.%navien%");
     expect(li.select).toBe("job_id, name, description");
-    expect(li.limit).toBe(300);
+    expect(li.limit).toBe(1000);
 
     const inv = calls.find((c) => c.table === "invoices")!;
     expect(inv.or).toBe("items_text.ilike.%navien%");
     expect(inv.select).toBe("id, job_id, items:raw->items");
-    expect(inv.limit).toBe(200);
+    expect(inv.limit).toBe(1000);
 
     // job_1 was already found by its own fields, so only the other two are fetched by id.
     const byId = calls.find((c) => c.table === "jobs" && c.in?.[0] === "id")!;
@@ -222,13 +222,13 @@ describe("findJobCandidates", () => {
   it("reports capped when the line item or invoice query returns exactly its limit", async () => {
     fakeSupabase((c) =>
       c.table === "job_line_items"
-        ? { data: Array.from({ length: 300 }, (_, i) => ({ job_id: `job_${i}`, name: "navien", description: null })), error: null }
+        ? { data: Array.from({ length: 1000 }, (_, i) => ({ job_id: `job_${i}`, name: "navien", description: null })), error: null }
         : { data: [], error: null }
     );
     expect((await findJobCandidates(["navien"])).capped).toBe(true);
     fakeSupabase((c) =>
       c.table === "invoices"
-        ? { data: Array.from({ length: 200 }, (_, i) => ({ id: `inv_${i}`, job_id: `job_${i}`, items: [] })), error: null }
+        ? { data: Array.from({ length: 1000 }, (_, i) => ({ id: `inv_${i}`, job_id: `job_${i}`, items: [] })), error: null }
         : { data: [], error: null }
     );
     expect((await findJobCandidates(["navien"])).capped).toBe(true);
@@ -248,7 +248,7 @@ describe("findJobCandidates", () => {
   it("reports capped when the jobs query returns exactly its limit", async () => {
     fakeSupabase((c) =>
       c.table === "jobs" && c.or
-        ? { data: Array.from({ length: 200 }, (_, i) => ({ ...JOB_ROW, id: `job_${i}` })), error: null }
+        ? { data: Array.from({ length: 1000 }, (_, i) => ({ ...JOB_ROW, id: `job_${i}` })), error: null }
         : { data: [], error: null }
     );
     expect((await findJobCandidates(["aviation"])).capped).toBe(true);
