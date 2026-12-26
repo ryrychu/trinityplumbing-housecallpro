@@ -93,7 +93,10 @@ const isComplete = (status: string | null) => (status ?? "").toLowerCase().start
 const time = (iso: string | null) => (iso ? Date.parse(iso) : NaN);
 
 // When the job happened, or null if it is booked (still ahead).
-export function visitDate(j: VisitJob, now: Date): string | null {
+export function visitDate(
+  j: Pick<VisitJob, "workStatus" | "scheduledStart" | "completedAt" | "createdAt">,
+  now: Date
+): string | null {
   if (isComplete(j.workStatus)) return j.scheduledStart ?? j.completedAt ?? j.createdAt;
   const start = time(j.scheduledStart);
   return !Number.isNaN(start) && start <= now.getTime() ? j.scheduledStart : null;

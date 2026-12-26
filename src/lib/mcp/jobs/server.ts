@@ -34,6 +34,8 @@ import type { Candidates } from "./searchQueries";
 import type { TrafficLookup } from "@/lib/analytics/monthly";
 import { findLapsedLocations, monthsBefore, wholeMonthsBetween, type VisitJob } from "./followUps";
 import type { FollowUpCustomer } from "./followUpQueries";
+import type { EquipmentHistory } from "./equipmentQueries";
+import { MAINTENANCE_INSTRUCTIONS, registerMaintenanceTools } from "./maintenanceTools";
 
 export interface ScheduleDay {
   dateKey: string;
@@ -56,6 +58,7 @@ export interface JobsDeps {
   getSiteTraffic(opts: { unit: "month" | "week"; ago: number; site?: string }): Promise<TrafficLookup>;
   listVisitHistory(): Promise<VisitJob[]>;
   getFollowUpCustomers(ids: string[]): Promise<FollowUpCustomer[]>;
+  loadEquipmentHistory(): Promise<EquipmentHistory>;
   now(): Date;
 }
 
@@ -77,6 +80,9 @@ export const SERVER_INSTRUCTIONS =
 
 const TRAFFIC_NOTE =
   "unit says whether period and previousPeriod are calendar months or Mon–Sun weeks, Eastern time. current is the period asked about and previous the one before it. visitors are Google Analytics active users and visits are sessions, per site. changePct compares with previousPeriod and is null when previousPeriod was zero. topSources are GA's default channel groups (label is the plain-English name). phoneClicks, bookingClicks, formRequests and emailClicks count the sites' phone_click, booking_click, generate_lead and email_click events. totals add the sites that loaded, so someone who visited two sites counts on each. A site with status unavailable couldn't be read from Google; say so instead of guessing its numbers.";
+
+// A plain pattern, so ChatGPT can read the schema.
+const DATE_KEY = z.string().regex(/^20\d{2}-\d{2}-\d{2}$/);
 
 type ToolResult = { isError?: boolean; content: { type: "text"; text: string }[] };
 
@@ -162,8 +168,20 @@ function jobResult(j: JobCandidate, matched: Match<JobMatchOn>[]) {
   };
 }
 
-export function createJobsMcpServer(deps: JobsDeps): McpServer {
-  const server = new McpServer({ name: "trinity-jobs", version: "1.0.0" }, { instructions: SERVER_INSTRUCTIONS });
+export interface JobsServerOptions {
+  // True only for a caller named in MCP_MAINTENANCE_USERS. Everyone else's
+  // server never has the maintenance tools: not listed, and not callable.
+  maintenance?: boolean;
+  /** This deployment's public address, for links to job pages. */
+  origin?: string;
+}
+
+export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}): McpServer {
+  const server = new McpServer(
+    { name: "trinity-jobs", version: "1.0.0" },
+    { instructions: opts.maintenance ? SERVER_INSTRUCTIONS + MAINTENANCE_INSTRUCTIONS : SERVER_INSTRUCTIONS }
+  );
+  if (opts.maintenance) registerMaintenanceTools(server, deps, opts.origin ?? "");
 
   server.registerTool(
     "find_customer",
@@ -436,17 +454,21 @@ export function createJobsMcpServer(deps: JobsDeps): McpServer {
     "search_jobs",
     {
       title: "Search jobs",
-      description: `Find jobs, past or scheduled, by place, business, kind of work, equipment, brand, part or model number. Searches the job's street, town, description, job type, tags, notes and line items, the line items on its invoices, and the customer's name, company or tag. Pass the user's words as they said them; a model number like NPE-240A is searched as its parts (npe, 240a). Each job lists which words matched it and where (e.g. "job line item", "invoice line item", "job note", "job tag"), with the text that matched. Canceled jobs are included and marked Canceled. Returns up to ${JOB_MATCH_LIMIT}, the jobs matching the most words first, then newest first. ${SOURCE_NOTE}`,
+      description: `Find jobs, past or scheduled, by place, business, kind of work, equipment, brand, part or model number. Searches the job's street, town, description, job type, tags, notes and line items, the line items on its invoices, and the customer's name, company or tag. Pass the user's words as they said them; a model number like NPE-240A is searched as its parts (npe, 240a). Each job lists which words matched it and where (e.g. "job line item", "invoice line item", "job note", "job tag"), with the text that matched. Canceled jobs are included and marked Canceled. Returns ${JOB_MATCH_LIMIT} at a time, the jobs matching the most words first, then newest first: total says how many matched, and nextOffset is the offset for the next page. ${SOURCE_NOTE}`,
       inputSchema: {
         query: z
           .string()
           .min(1)
           .max(200)
           .describe("The user's words, e.g. 'planet fitness on aviation rd' or 'water heater in Troy'."),
+        dateFrom: DATE_KEY.optional().describe("Only jobs scheduled on or after this day, YYYY-MM-DD Eastern."),
+        dateTo: DATE_KEY.optional().describe("Only jobs scheduled on or before this day, YYYY-MM-DD Eastern."),
+        completedOnly: z.boolean().optional().describe("true: only completed jobs."),
+        offset: z.number().int().min(0).max(10000).optional().describe("Skip this many jobs, for the next page. Defaults to 0."),
       },
       annotations: READ_ONLY,
     },
-    async ({ query }) => {
+    async ({ query, dateFrom, dateTo, completedOnly, offset }) => {
       // Jobs have no phone field, so a phone number in the question is ignored here.
       const { terms } = searchTerms(query);
       if (terms.length === 0) {
@@ -464,18 +486,29 @@ export function createJobsMcpServer(deps: JobsDeps): McpServer {
       try {
         const { candidates, capped } = await deps.findJobCandidates(terms);
         const ranked = rankJobs(
-          candidates.map((job) => ({ job, matched: matchJob(job, terms) })).filter((r) => r.matched.length > 0)
+          candidates
+            .filter((job) => {
+              if (completedOnly && !(job.workStatus ?? "").toLowerCase().startsWith("complete")) return false;
+              if (!dateFrom && !dateTo) return true;
+              const day = dateOf(job.scheduledStart);
+              return day !== null && (!dateFrom || day >= dateFrom) && (!dateTo || day <= dateTo);
+            })
+            .map((job) => ({ job, matched: matchJob(job, terms) }))
+            .filter((r) => r.matched.length > 0)
         );
-        const shown = ranked.slice(0, JOB_MATCH_LIMIT);
-        const truncated = ranked.length > JOB_MATCH_LIMIT || capped;
+        const skip = offset ?? 0;
+        const shown = ranked.slice(skip, skip + JOB_MATCH_LIMIT);
+        const next = skip + shown.length;
+        const more = next < ranked.length;
+        const truncated = more || capped;
         const { matchedTerms, unmatchedTerms } = termsMatched(terms, ranked.map((r) => r.matched));
         const note = searchNote(
           "jobs",
           terms,
           matchedTerms,
           unmatchedTerms,
-          shown.length,
-          ranked.length > JOB_MATCH_LIMIT ? JOB_MATCH_LIMIT : null,
+          ranked.length,
+          more && skip === 0 ? JOB_MATCH_LIMIT : null,
           capped
         );
         return await ok(deps, ["jobs", "customers"], {
@@ -483,8 +516,11 @@ export function createJobsMcpServer(deps: JobsDeps): McpServer {
           terms,
           matchedTerms,
           unmatchedTerms,
+          total: ranked.length,
+          offset: skip,
           count: shown.length,
           truncated,
+          ...(more && { nextOffset: next }),
           jobs: shown.map((r) => jobResult(r.job, r.matched)),
           ...(note && { note }),
         });

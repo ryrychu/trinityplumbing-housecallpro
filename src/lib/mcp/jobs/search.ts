@@ -240,7 +240,9 @@ export function rankJobs(rows: RankedJob[]): RankedJob[] {
   return [...rows].sort(
     (a, b) =>
       distinctTerms(b.matched) - distinctTerms(a.matched) ||
-      startTime(b.job.scheduledStart) - startTime(a.job.scheduledStart)
+      startTime(b.job.scheduledStart) - startTime(a.job.scheduledStart) ||
+      // A fixed order for ties, so pages never repeat or skip a job.
+      a.job.id.localeCompare(b.job.id)
   );
 }
 

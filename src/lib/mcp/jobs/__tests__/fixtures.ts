@@ -6,7 +6,7 @@ import type { CustomerDetail, CustomerHit } from "@/lib/mobile/customers";
 import type { JobDetail } from "@/lib/mobile/jobDetail";
 import type { MirrorResource } from "@/lib/mobile/mirrorFreshness";
 import type { TodayScheduleRow } from "@/lib/dashboard/queries";
-import { createJobsMcpServer, type JobsDeps } from "../server";
+import { createJobsMcpServer, type JobsDeps, type JobsServerOptions } from "../server";
 import type { CustomerCandidate, JobCandidate } from "../search";
 
 export const SYNCED_AT = "2026-11-17T12:45:00.000Z";
@@ -157,14 +157,15 @@ export function stubDeps(over: Partial<JobsDeps> = {}) {
     getSiteTraffic: async () => ({ status: "not_configured", missing: "GA_PROPERTIES is not set" }),
     listVisitHistory: async () => [],
     getFollowUpCustomers: async () => [],
+    loadEquipmentHistory: async () => ({ jobs: [], jobsMissingLineItems: 0, jobsWithoutCustomer: 0, earliestJob: null }),
     now: () => NOW,
     ...over,
   };
   return { deps, freshnessCalls };
 }
 
-export async function connect(deps: JobsDeps) {
-  const server = createJobsMcpServer(deps);
+export async function connect(deps: JobsDeps, opts: JobsServerOptions = {}) {
+  const server = createJobsMcpServer(deps, opts);
   const client = new Client({ name: "test", version: "1.0.0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);

@@ -246,6 +246,33 @@ own.
 
 Spec for the search: `docs/superpowers/specs/2026-11-18-chatgpt-jobs-search-design.md`.
 
+**Maintenance due.** Two read-only tools for the people named in
+`MCP_MAINTENANCE_USERS` (Supabase user ids, `<uuid>:Dave,<uuid>:Ella`; unset
+means nobody sees them):
+
+- `list_maintenance_opportunities`: Navien units overdue or coming due, one row
+  per unit, with evidence, links to the job pages here and a recommended action.
+- `get_equipment_history`: one customer's units and how each due date was worked out.
+
+Housecall Pro has no field for equipment or for "this was maintenance", so
+`src/lib/equipment` reads the wording of line items, invoices, descriptions,
+tags and notes. Only an installation or real maintenance sets the due date;
+unclear records are listed for review, never guessed. Brands, models and
+intervals are in `src/lib/equipment/catalog.ts`. Nothing is stored, so a rule
+change applies to the whole history at once.
+
+Rollout:
+
+1. With real Supabase values in `.env.local`, run
+   `npx tsx scripts/measure-equipment-evidence.mts` (counts only, read-only). If
+   few units have a model, or `jobsMissingLineItems` is high, sort that out first.
+2. Deploy with `MCP_MAINTENANCE_USERS` unset and check the connector still works.
+3. Add one user, redeploy, click **Refresh** on the plugin in ChatGPT, and check
+   about 20 rows against Housecall Pro before adding Dave and Ella.
+
+To turn it off, unset `MCP_MAINTENANCE_USERS` and redeploy. Assessment and rules:
+`docs/superpowers/specs/2026-12-26-maintenance-opportunities-assessment.md`.
+
 **Website traffic.** `get_site_traffic` reads Google Analytics 4 for Trinity's
 marketing sites: visitors, visits, top sources and phone/booking/form/email
 clicks per site, by calendar month (the default) or Mon–Sun week (`period`,

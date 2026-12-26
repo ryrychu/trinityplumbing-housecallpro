@@ -13,12 +13,14 @@ const JOB_COLUMNS =
   "id, customer_id, scheduled_start, work_status, total_amount_cents, street:raw->address->>street, city:raw->address->>city, description:raw->>description, job_type:raw->job_fields->job_type->>name, on_my_way_at:raw->work_timestamps->>on_my_way_at, notes, job_tags:raw->tags";
 const CUSTOMER_COLUMNS = "id, first_name, last_name, company, phone, city, notes, tags, addresses:raw->addresses";
 
-const JOBS_PER_TERM = 200;
+// PostgREST returns at most 1000 rows per request. A word that reaches a limit
+// is reported as capped, never passed off as the full list.
+const JOBS_PER_TERM = 1000;
 const CUSTOMERS_PER_TERM = 50;
 const JOBS_PER_CUSTOMER_MATCH = 300;
 // Line item rows (several can belong to one job) and invoices, per word.
-const LINE_ITEMS_PER_TERM = 300;
-const INVOICES_PER_TERM = 200;
+const LINE_ITEMS_PER_TERM = 1000;
+const INVOICES_PER_TERM = 1000;
 
 interface JobRow {
   id: string;
@@ -123,6 +125,7 @@ export async function findJobCandidates(terms: string[]): Promise<Candidates<Job
           .from("job_line_items")
           .select("job_id, name, description")
           .or(anyContains(["name", "description"], term))
+          .order("job_id", { ascending: false })
           .limit(LINE_ITEMS_PER_TERM),
         // items_text holds only the invoice line items' names and descriptions
         // (migration 0013), so JSON key names can't match.
@@ -130,6 +133,7 @@ export async function findJobCandidates(terms: string[]): Promise<Candidates<Job
           .from("invoices")
           .select("id, job_id, items:raw->items")
           .or(anyContains(["items_text"], term))
+          .order("id", { ascending: false })
           .limit(INVOICES_PER_TERM),
       ]);
       for (const r of [byJob, byCustomer, byLineItem, byInvoice]) {
