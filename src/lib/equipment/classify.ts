@@ -37,6 +37,7 @@ export interface RefFact {
   text: string;
   why?: string; // for "unclear": what a person should check
   several?: boolean; // the text says there is more than one
+  versions?: string[]; // one job named these versions of one model as installed
 }
 
 export interface JobFacts {
@@ -358,6 +359,18 @@ export function analyzeJob(segments: Segment[]): JobFacts {
   const refs: RefFact[] = [];
   for (const f of facts) {
     const same = refs.filter((r) => compatible(r.ref, f.ref) && (r.event === "removed") === (f.event === "removed"));
+    // "Install NCB-H 210 ... new NCB-E 210": one job giving two versions of a
+    // model is one unit written two ways more often than two units.
+    const twin =
+      same.length === 0 && f.event === "installation"
+        ? refs.find((r) => r.event === "installation" && compatible({ ...r.ref, suffix: null }, { ...f.ref, suffix: null }))
+        : undefined;
+    if (twin && twin.ref.family) {
+      twin.versions = [...(twin.versions ?? [modelName(twin.ref)!]), modelName(f.ref)!];
+      twin.ref = { ...mergeRefs(twin.ref, f.ref), suffix: null };
+      if (f.several) twin.several = true;
+      continue;
+    }
     if (same.length === 0) {
       refs.push({ ...f });
       continue;

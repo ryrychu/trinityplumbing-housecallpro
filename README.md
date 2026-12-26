@@ -257,7 +257,8 @@ means nobody sees them):
 Housecall Pro has no field for equipment or for "this was maintenance", so
 `src/lib/equipment` reads the wording of line items, invoices, descriptions,
 tags and notes. Only an installation or real maintenance sets the due date;
-unclear records are listed for review, never guessed. Brands, models and
+unclear records are listed for review, never guessed. Customers marked "DNC" or
+"do not contact" (name, tags or notes) are counted but kept off every call list. Brands, models and
 intervals are in `src/lib/equipment/catalog.ts`. Nothing is stored, so a rule
 change applies to the whole history at once.
 
