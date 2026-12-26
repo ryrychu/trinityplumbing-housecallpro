@@ -718,12 +718,38 @@ describe("list_service_follow_ups", () => {
     expect(first.followUps[0].customerId).toBe("cus_59");
     expect(first.note).toContain("Showing 1-50 of 60");
     expect(first.note).toContain("offset 50");
-    expect(requested[0]).toHaveLength(50);
+    expect(requested[0]).toHaveLength(60); // every row, to leave out do-not-contact customers
 
     const second = JSON.parse(text(await client.callTool({ name: "list_service_follow_ups", arguments: { offset: 50 } })));
     expect(second).toMatchObject({ total: 60, count: 10, offset: 50, truncated: false });
     expect(second.nextOffset).toBeUndefined();
     expect(second.followUps.at(-1).customerId).toBe("cus_00");
+  });
+
+  it("leaves out customers who must not be contacted, before counting and paging", async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({
+      ...visits[0],
+      id: `job_${i}`,
+      customerId: `cus_${String(i).padStart(2, "0")}`,
+      scheduledStart: new Date(Date.UTC(2024, 0, 1 + i, 14)).toISOString(),
+      // cus_58: a job note says it. cus_59: the customer record does.
+      ...(i === 58 && { doNotContact: true }),
+    }));
+    const { deps: d } = deps({
+      listVisitHistory: async () => many,
+      getFollowUpCustomers: async (ids) =>
+        ids.map((id) => ({ id, firstName: "Pat", lastName: id, company: null, phone: "5185550142", doNotContact: id === "cus_59" })),
+    });
+    const client = await connect(d);
+    const seen: string[] = [];
+    for (const offset of [0, 50]) {
+      const body = JSON.parse(text(await client.callTool({ name: "list_service_follow_ups", arguments: { offset } })));
+      expect(body).toMatchObject({ total: 58, doNotContactLeftOut: 2 });
+      seen.push(...body.followUps.map((f: { customerId: string }) => f.customerId));
+    }
+    expect(new Set(seen).size).toBe(58);
+    expect(seen).not.toContain("cus_58");
+    expect(seen).not.toContain("cus_59");
   });
 
   it("says when nobody is due", async () => {

@@ -12,13 +12,14 @@ export const MAX_PAGES = 100;
 const ID_CHUNK = 200;
 
 const VISIT_COLUMNS =
-  "id, customer_id, scheduled_start, work_status, street:raw->address->>street, city:raw->address->>city, description:raw->>description, job_type:raw->job_fields->job_type->>name, created_at:raw->>created_at, completed_at:raw->work_timestamps->>completed_at";
+  "id, customer_id, scheduled_start, work_status, notes, street:raw->address->>street, city:raw->address->>city, description:raw->>description, job_type:raw->job_fields->job_type->>name, created_at:raw->>created_at, completed_at:raw->work_timestamps->>completed_at";
 
 interface VisitRow {
   id: string;
   customer_id: string | null;
   scheduled_start: string | null;
   work_status: string | null;
+  notes: string | null;
   street: string | null;
   city: string | null;
   description: string | null;
@@ -73,6 +74,8 @@ export async function listVisitHistory(): Promise<VisitJob[]> {
         city: r.city,
         description: r.description,
         jobType: r.job_type,
+        // Only the answer leaves here, never the note.
+        ...(saysDoNotContact(r.notes, r.description, r.job_type) && { doNotContact: true }),
       });
     }
   }
@@ -83,12 +86,16 @@ export async function listVisitHistory(): Promise<VisitJob[]> {
 // only in raw, so fall back to them for customers with no mobile.
 export async function getFollowUpCustomers(ids: string[]): Promise<FollowUpCustomer[]> {
   const supabase = getSupabaseServerClient();
-  const out: FollowUpCustomer[] = [];
-  for (let i = 0; i < ids.length; i += ID_CHUNK) {
-    const { data, error } = await supabase
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += ID_CHUNK) chunks.push(ids.slice(i, i + ID_CHUNK));
+  const read = (chunk: string[]) =>
+    supabase
       .from("customers")
       .select("id, first_name, last_name, company, phone, tags, notes, home:raw->>home_number, work:raw->>work_number")
-      .in("id", ids.slice(i, i + ID_CHUNK));
+      .in("id", chunk);
+  const out: FollowUpCustomer[] = [];
+  // Together, not in turn: the follow-up list looks up a thousand or so.
+  for (const { data, error } of await Promise.all(chunks.map(read))) {
     if (error) throw new Error(`follow-up query failed: ${error.message}`);
     for (const r of (data ?? []) as unknown as Array<{
       id: string;
