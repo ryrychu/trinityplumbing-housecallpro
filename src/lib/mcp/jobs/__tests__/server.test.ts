@@ -38,11 +38,15 @@ describe("createJobsMcpServer: customers and jobs", () => {
       id: "job_1",
       date: "2026-11-10",
       scheduledStart: "2026-11-10T14:30:00Z",
+      address: "12 Elm St, Averill Park",
       service: "Drain cleaning",
       status: "Completed",
       amount: "$175.00",
       amountCents: 17500,
+      lineItems: ["2 x Navien NPE-240A2: Tankless water heater", "Haul away old tank"],
     });
+    expect(body.jobs[1].lineItems).toEqual([]);
+    expect(body.note).toBeUndefined();
     expect(body.jobs[1]).toMatchObject({ date: null, amount: "n/a", amountCents: null });
     expect(freshnessCalls).toEqual([["customers", "jobs"]]);
   });
@@ -73,6 +77,10 @@ describe("createJobsMcpServer: customers and jobs", () => {
     });
     expect(body.job.notes).toEqual([
       { content: "Cabled the main line.", author: "Dan Tech", createdAt: "2026-11-10T16:05:00Z" },
+    ]);
+    expect(body.job.lineItems).toEqual([
+      { name: "Navien NPE-240A2", description: "Tankless water heater", kind: "materials", quantity: 2, amount: "$4,500.00", amountCents: 450000, source: "job" },
+      { name: "Haul away old tank", description: null, kind: null, quantity: null, amount: "n/a", amountCents: null, source: "invoice" },
     ]);
     expect(freshnessCalls).toEqual([["jobs", "invoices"]]);
   });
@@ -541,6 +549,76 @@ describe("search_jobs", () => {
     const res = await client.callTool({ name: "search_jobs", arguments: { query: "aviation" } });
     expect(res.isError).toBe(true);
     expect(text(res)).toBe("Couldn't search jobs just now. Try again in a minute.");
+  });
+});
+
+describe("line items that aren't known", () => {
+  const ask = async (getJobRecords: JobsDeps["getJobRecords"]) => {
+    const client = await connect(stubDeps({ getJobRecords }).deps);
+    const call = async (name: string, args: Record<string, unknown>) => JSON.parse(text(await client.callTool({ name, arguments: args })));
+    return {
+      job: await call("get_job", { jobId: "job_1" }),
+      history: await call("get_customer_history", { customerId: "cus_1" }),
+    };
+  };
+
+  it("still answers when they can't be read, and says so without the raw error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { job, history } = await ask(async () => {
+      throw new Error("12 Elm St");
+    });
+    expect([job.job.lineItems, history.jobs[0].lineItems, history.jobs[0].address]).toEqual([null, null, null]);
+    for (const body of [job, history]) {
+      expect(body.found).toBe(true);
+      expect(body.note).toMatch(/couldn't be read/);
+      expect(body.note).not.toMatch(/Elm/);
+    }
+  });
+
+  it("doesn't pass off a job that was never copied as having none", async () => {
+    const empty = { street: null, city: null, lineItems: [], lineItemsStored: false };
+    const { job, history } = await ask(async (ids) => new Map(ids.map((id) => [id, empty])));
+    expect([job.job.lineItems, history.jobs[0].lineItems]).toEqual([null, null]);
+    for (const body of [job, history]) expect(body.note).toMatch(/haven't been copied/);
+  });
+});
+
+describe("search_jobs: counting", () => {
+  const heater = (id: string) => jobCandidate({ id, lineItems: [{ name: "Navien NPE-240A", description: null }] });
+  const other = (id: string) => jobCandidate({ id, lineItems: [{ name: "Navien NPE-210A", description: null }] });
+  const search = async (candidates: ReturnType<typeof jobCandidate>[], args: Record<string, unknown>) => {
+    const client = await connect(stubDeps({ findJobCandidates: async () => ({ candidates, capped: false }) }).deps);
+    return JSON.parse(text(await client.callTool({ name: "search_jobs", arguments: args })));
+  };
+  const ids = (body: { jobs: { id: string }[] }) => body.jobs.map((j) => j.id);
+
+  it("counts and lists only jobs matching every word", async () => {
+    const body = await search([other("b"), heater("a"), other("c")], { query: "NPE-240A" });
+    expect(body).toMatchObject({ total: 1, partialMatches: 2, count: 1, truncated: false });
+    expect(ids(body)).toEqual(["a"]);
+  });
+
+  it("lists the partial matches last when asked, without counting them", async () => {
+    const body = await search([other("b"), heater("a")], { query: "NPE-240A", includePartial: true });
+    expect(body).toMatchObject({ total: 1, partialMatches: 1, count: 2 });
+    expect(ids(body)).toEqual(["a", "b"]);
+  });
+
+  it("shows the closest jobs, counted as none, when no job has every word", async () => {
+    const body = await search([other("b"), jobCandidate({ id: "d", description: "Boiler repair" })], { query: "navien boiler" });
+    expect(body).toMatchObject({ total: 0, partialMatches: 2, count: 2, unmatchedTerms: [] });
+    expect(body.note).toMatch(/No single job matched all of "navien", "boiler"/);
+  });
+
+  it("leaves a word found nowhere out of the count, and reports it", async () => {
+    const body = await search([other("b"), heater("a")], { query: "NPE-240A zebra" });
+    expect(body).toMatchObject({ total: 1, unmatchedTerms: ["zebra"] });
+    expect(body.note).toMatch(/mentions "zebra"/);
+  });
+
+  it("reads a question without searching for its question words", async () => {
+    const body = await search([heater("a")], { query: "how many NPE-240A jobs have we ever completed" });
+    expect(body).toMatchObject({ terms: ["npe", "240a"], total: 1 });
   });
 });
 

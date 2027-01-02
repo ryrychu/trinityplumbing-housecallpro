@@ -17,12 +17,14 @@ import {
   JOB_MATCH_LIMIT,
   customerName,
   formatAddress,
+  itemLabel,
   matchCustomer,
   matchJob,
   rankCustomers,
   rankJobs,
   searchNote,
   searchTerms,
+  splitByMatch,
   termsMatched,
   type CustomerCandidate,
   type CustomerMatch,
@@ -35,6 +37,7 @@ import type { TrafficLookup } from "@/lib/analytics/monthly";
 import { findLapsedLocations, monthsBefore, wholeMonthsBetween, type VisitJob } from "./followUps";
 import type { FollowUpCustomer } from "./followUpQueries";
 import type { EquipmentHistory } from "./equipmentQueries";
+import type { JobRecord } from "./jobRecordQueries";
 import { MAINTENANCE_INSTRUCTIONS, registerMaintenanceTools } from "./maintenanceTools";
 
 export interface ScheduleDay {
@@ -50,6 +53,7 @@ export interface JobsDeps {
   findJobCandidates(terms: string[]): Promise<Candidates<JobCandidate>>;
   getCustomerDetail(id: string): Promise<CustomerDetail | null>;
   getJobDetail(id: string): Promise<JobDetail | null>;
+  getJobRecords(jobIds: string[]): Promise<Map<string, JobRecord>>;
   getScheduleDays(anchor: Date, days: number): Promise<ScheduleDay[]>;
   listOpenEstimates(): Promise<EstimateHit[]>;
   listUnpaidInvoices(): Promise<InvoiceHit[]>;
@@ -76,7 +80,7 @@ const SOURCE_NOTE =
 // anything; this, the tool descriptions and each result's note are how the
 // connector gets it to check partial matches before answering.
 export const SERVER_INSTRUCTIONS =
-  "Trinity Jobs searches Trinity Plumbing's copy of HouseCall Pro. People ask in plain language by business name or street (\"the jobs at Planet Fitness on Aviation Rd\"), and customers are often filed under an owner or company name instead. Use search_jobs for questions about work at a place, and find_customer for questions about a customer. search_jobs also searches every job's line items, invoice line items, tags and notes, so use it for equipment, brands, parts and model numbers (\"which customers have a Navien NPE-240A\") and for anything written on past jobs. When a result has unmatchedTerms, tell the user which words didn't match, show what did match, and ask them to confirm before answering. When nothing matches, ask for a street, town, customer name or rough date. Never invent jobs or customers that aren't in a result. To find customers who are due or overdue for service, missed follow-ups, or who to call to set up recurring maintenance, use list_service_follow_ups (12 months by default; pass months when the user gives another span). For website visitors, where they came from, and calls or bookings from Trinity's marketing sites, use get_site_traffic.";
+  "Trinity Jobs searches Trinity Plumbing's copy of HouseCall Pro. People ask in plain language by business name or street (\"the jobs at Planet Fitness on Aviation Rd\"), and customers are often filed under an owner or company name instead. Use search_jobs for questions about work at a place, and find_customer for questions about a customer. search_jobs also searches every job's line items, invoice line items, tags and notes, so use it for equipment, brands, parts and model numbers (\"which customers have a Navien NPE-240A\") and for anything written on past jobs. For \"how many\", answer with total, never with partialMatches, and set completedOnly when they ask about work that was done (total otherwise includes canceled and scheduled jobs). Put years and dates in dateFrom and dateTo, not in query. For what was installed or done at a place, find the job or customer, then read lineItems from get_job or get_customer_history. When a result has unmatchedTerms, tell the user which words didn't match, show what did match, and ask them to confirm before answering. When nothing matches, ask for a street, town, customer name or rough date. Never invent jobs or customers that aren't in a result. To find customers who are due or overdue for service, missed follow-ups, or who to call to set up recurring maintenance, use list_service_follow_ups (12 months by default; pass months when the user gives another span). For website visitors, where they came from, and calls or bookings from Trinity's marketing sites, use get_site_traffic.";
 
 const TRAFFIC_NOTE =
   "unit says whether period and previousPeriod are calendar months or Mon–Sun weeks, Eastern time. current is the period asked about and previous the one before it. visitors are Google Analytics active users and visits are sessions, per site. changePct compares with previousPeriod and is null when previousPeriod was zero. topSources are GA's default channel groups (label is the plain-English name). phoneClicks, bookingClicks, formRequests and emailClicks count the sites' phone_click, booking_click, generate_lead and email_click events. totals add the sites that loaded, so someone who visited two sites counts on each. A site with status unavailable couldn't be read from Google; say so instead of guessing its numbers.";
@@ -101,6 +105,29 @@ async function ok(deps: JobsDeps, resources: MirrorResource[], body: Record<stri
 function fail(tool: string, message: string, err: unknown): ToolResult {
   console.error(`[mcp-jobs] ${tool} failed: ${err instanceof Error ? err.message : String(err)}`);
   return { isError: true, content: [{ type: "text", text: message }] };
+}
+
+const LINE_ITEMS_UNREADABLE =
+  "Line items couldn't be read just now, so lineItems is null. Say so; don't say there are none.";
+const LINE_ITEMS_NOT_STORED =
+  "Line items for at least one job (lineItems null) haven't been copied from HouseCall Pro yet. Say so; don't say there are none.";
+
+// The job or customer is still worth showing without its line items.
+async function jobRecords(deps: JobsDeps, tool: string, ids: string[]): Promise<Map<string, JobRecord> | null> {
+  try {
+    return await deps.getJobRecords(ids);
+  } catch (err) {
+    console.error(`[mcp-jobs] ${tool} line items failed: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+// null, not an empty list, when what was on the job isn't known.
+const knownItems = (r: JobRecord | undefined) => (r && (r.lineItemsStored || r.lineItems.length > 0) ? r.lineItems : null);
+
+function lineItemsNote(records: Map<string, JobRecord> | null, ids: string[]): string | undefined {
+  if (!records) return LINE_ITEMS_UNREADABLE;
+  return ids.some((id) => knownItems(records.get(id)) === null) ? LINE_ITEMS_NOT_STORED : undefined;
 }
 
 function scheduleJob(r: TodayScheduleRow) {
@@ -252,7 +279,7 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
     "get_customer_history",
     {
       title: "Customer history",
-      description: `One customer's contact details, lifetime spend and every job Trinity has done or scheduled for them. Get the id from find_customer. ${SOURCE_NOTE}`,
+      description: `One customer's contact details, lifetime spend and every job Trinity has done or scheduled for them, each with its address and line items (what was installed or done, shortened; get_job has them in full). Get the id from find_customer. ${SOURCE_NOTE}`,
       inputSchema: {
         customerId: z.string().min(1).max(100).describe("The customer id from find_customer."),
       },
@@ -268,6 +295,9 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
             note: "No customer with that id. Use find_customer to look up the id.",
           });
         }
+        const ids = c.jobs.map((j) => j.id);
+        const records = await jobRecords(deps, "get_customer_history", ids);
+        const note = lineItemsNote(records, ids);
         return await ok(deps, ["customers", "jobs"], {
           found: true,
           customer: { id: c.id, name: c.name, company: c.company, phone: c.phone, email: c.email, address: c.address },
@@ -278,11 +308,17 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
             id: j.id,
             date: dateOf(j.scheduledStart),
             scheduledStart: j.scheduledStart,
+            address: formatAddress(records?.get(j.id) ?? { street: null, city: null }),
             service: j.service,
             status: j.status,
             amount: formatMoney(j.amountCents),
             amountCents: j.amountCents,
+            lineItems:
+              knownItems(records?.get(j.id))?.map(
+                (it) => `${it.quantity !== null && it.quantity !== 1 ? `${it.quantity} x ` : ""}${itemLabel(it)}`
+              ) ?? null,
           })),
+          ...(note && { note }),
         });
       } catch (err) {
         return fail("get_customer_history", "Couldn't read that customer's history just now. Try again in a minute.", err);
@@ -294,7 +330,7 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
     "get_job",
     {
       title: "Job details",
-      description: `One job in full: customer, address, technician, date and time (Eastern), service, status, amount, invoice and the notes written on it. Job ids come from get_customer_history or get_schedule. ${SOURCE_NOTE}`,
+      description: `One job in full: customer, address, technician, date and time (Eastern), service, status, amount, invoice, line items (what was installed or done; source says whether each came from the job or only from its invoice) and the notes written on it. Job ids come from get_customer_history or get_schedule. ${SOURCE_NOTE}`,
       inputSchema: {
         jobId: z.string().min(1).max(100).describe("The job id from get_customer_history or get_schedule."),
       },
@@ -310,6 +346,8 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
             note: "No job with that id. Job ids come from get_customer_history or get_schedule.",
           });
         }
+        const records = await jobRecords(deps, "get_job", [jobId]);
+        const note = lineItemsNote(records, [jobId]);
         return await ok(deps, ["jobs", "invoices"], {
           found: true,
           job: {
@@ -335,8 +373,19 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
                   amountCents: j.invoice.amountCents,
                 }
               : null,
+            lineItems:
+              knownItems(records?.get(jobId))?.map((it) => ({
+                name: it.name,
+                description: it.description,
+                kind: it.kind,
+                quantity: it.quantity,
+                amount: formatMoney(it.amountCents),
+                amountCents: it.amountCents,
+                source: it.source,
+              })) ?? null,
             notes: j.notes,
           },
+          ...(note && { note }),
         });
       } catch (err) {
         return fail("get_job", "Couldn't read that job just now. Try again in a minute.", err);
@@ -454,21 +503,22 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
     "search_jobs",
     {
       title: "Search jobs",
-      description: `Find jobs, past or scheduled, by place, business, kind of work, equipment, brand, part or model number. Searches the job's street, town, description, job type, tags, notes and line items, the line items on its invoices, and the customer's name, company or tag. Pass the user's words as they said them; a model number like NPE-240A is searched as its parts (npe, 240a). Each job lists which words matched it and where (e.g. "job line item", "invoice line item", "job note", "job tag"), with the text that matched. Canceled jobs are included and marked Canceled. Returns ${JOB_MATCH_LIMIT} at a time, the jobs matching the most words first, then newest first: total says how many matched, and nextOffset is the offset for the next page. ${SOURCE_NOTE}`,
+      description: `Find jobs, past or scheduled, by place, business, kind of work, equipment, brand, part or model number. Searches the job's street, town, description, job type, tags, notes and line items, the line items on its invoices, and the customer's name, company or tag. Pass the user's words as they said them; a model number like NPE-240A is searched as its parts (npe, 240a). Each job lists which words matched it and where (e.g. "job line item", "invoice line item", "job note", "job tag"), with the text that matched. Canceled jobs are included and marked Canceled. Returns ${JOB_MATCH_LIMIT} at a time, newest first: nextOffset is the offset for the next page. total is how many jobs match every word that was found (words found nowhere are in unmatchedTerms), so use it for "how many". Jobs matching only some of the words are counted in partialMatches and left out, unless includePartial is true or no job matches them all; then total is 0 and the closest jobs are listed. ${SOURCE_NOTE}`,
       inputSchema: {
         query: z
           .string()
           .min(1)
           .max(200)
           .describe("The user's words, e.g. 'planet fitness on aviation rd' or 'water heater in Troy'."),
-        dateFrom: DATE_KEY.optional().describe("Only jobs scheduled on or after this day, YYYY-MM-DD Eastern."),
+        dateFrom: DATE_KEY.optional().describe("Only jobs scheduled on or after this day, YYYY-MM-DD Eastern. Use this for a year or month instead of putting it in query."),
         dateTo: DATE_KEY.optional().describe("Only jobs scheduled on or before this day, YYYY-MM-DD Eastern."),
-        completedOnly: z.boolean().optional().describe("true: only completed jobs."),
+        completedOnly: z.boolean().optional().describe("true: only completed jobs. Use it for questions about work that was done."),
+        includePartial: z.boolean().optional().describe("true: also list jobs that match only some of the words, after the full matches."),
         offset: z.number().int().min(0).max(10000).optional().describe("Skip this many jobs, for the next page. Defaults to 0."),
       },
       annotations: READ_ONLY,
     },
-    async ({ query, dateFrom, dateTo, completedOnly, offset }) => {
+    async ({ query, dateFrom, dateTo, completedOnly, includePartial, offset }) => {
       // Jobs have no phone field, so a phone number in the question is ignored here.
       const { terms } = searchTerms(query);
       if (terms.length === 0) {
@@ -496,12 +546,15 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
             .map((job) => ({ job, matched: matchJob(job, terms) }))
             .filter((r) => r.matched.length > 0)
         );
-        const skip = offset ?? 0;
-        const shown = ranked.slice(skip, skip + JOB_MATCH_LIMIT);
-        const next = skip + shown.length;
-        const more = next < ranked.length;
-        const truncated = more || capped;
         const { matchedTerms, unmatchedTerms } = termsMatched(terms, ranked.map((r) => r.matched));
+        const { full, partial } = splitByMatch(ranked, matchedTerms);
+        const noFullMatch = full.length === 0 && partial.length > 0;
+        const listed = includePartial || noFullMatch ? [...full, ...partial] : full;
+        const skip = offset ?? 0;
+        const shown = listed.slice(skip, skip + JOB_MATCH_LIMIT);
+        const next = skip + shown.length;
+        const more = next < listed.length;
+        const truncated = more || capped;
         const note = searchNote(
           "jobs",
           terms,
@@ -509,14 +562,16 @@ export function createJobsMcpServer(deps: JobsDeps, opts: JobsServerOptions = {}
           unmatchedTerms,
           ranked.length,
           more && skip === 0 ? JOB_MATCH_LIMIT : null,
-          capped
+          capped,
+          noFullMatch
         );
         return await ok(deps, ["jobs", "customers"], {
           query,
           terms,
           matchedTerms,
           unmatchedTerms,
-          total: ranked.length,
+          total: full.length,
+          partialMatches: partial.length,
           offset: skip,
           count: shown.length,
           truncated,

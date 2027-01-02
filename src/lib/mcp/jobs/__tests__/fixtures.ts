@@ -8,6 +8,7 @@ import type { MirrorResource } from "@/lib/mobile/mirrorFreshness";
 import type { TodayScheduleRow } from "@/lib/dashboard/queries";
 import { createJobsMcpServer, type JobsDeps, type JobsServerOptions } from "../server";
 import type { CustomerCandidate, JobCandidate } from "../search";
+import type { JobRecord } from "../jobRecordQueries";
 
 export const SYNCED_AT = "2026-11-17T12:45:00.000Z";
 // 8:00 AM Eastern on Tue Nov 17 2026.
@@ -119,6 +120,16 @@ export const JOB_DETAIL: JobDetail = {
   notes: [{ content: "Cabled the main line.", author: "Dan Tech", createdAt: "2026-11-10T16:05:00Z" }],
 };
 
+export const JOB_RECORD: JobRecord = {
+  street: "12 Elm St",
+  city: "Averill Park",
+  lineItems: [
+    { name: "Navien NPE-240A2", description: "Tankless water heater", kind: "materials", quantity: 2, amountCents: 450000, source: "job" },
+    { name: "Haul away old tank", description: null, kind: null, quantity: null, amountCents: null, source: "invoice" },
+  ],
+  lineItemsStored: true,
+};
+
 export function scheduleRow(over: Partial<TodayScheduleRow>): TodayScheduleRow {
   return {
     id: "job_9",
@@ -146,6 +157,7 @@ export function stubDeps(over: Partial<JobsDeps> = {}) {
     findJobCandidates: async () => ({ candidates: [], capped: false }),
     getCustomerDetail: async (id) => (id === CUSTOMER_DETAIL.id ? CUSTOMER_DETAIL : null),
     getJobDetail: async (id) => (id === JOB_DETAIL.id ? JOB_DETAIL : null),
+    getJobRecords: async (ids) => new Map(ids.map((id) => [id, { ...JOB_RECORD, lineItems: id === "job_1" ? JOB_RECORD.lineItems : [] }])),
     getScheduleDays: async () => [],
     listOpenEstimates: async () => [],
     listUnpaidInvoices: async () => [],

@@ -14,6 +14,7 @@ const FILLER = new Set([
   "when", "any", "all", "job", "jobs", "work", "worked", "customer", "customers", "place", "location",
   "please", "there", "that", "this", "those", "these", "from", "with", "by", "who", "has", "have", "had",
   "is", "are", "was", "about", "phone", "number", "call", "called", "named", "name",
+  "how", "many", "every", "each", "ever", "been", "were", "past", "history", "completed",
 ]);
 
 // "Aviation Rd" must find "Aviation Road", so the street type is not searched.
@@ -232,6 +233,18 @@ export function matchCustomer(c: CustomerCandidate, terms: string[], phoneDigits
   return { matched, matchedAddresses };
 }
 
+export interface SplitJobs {
+  // Jobs with every word that was found anywhere. Only these are an answer to
+  // "how many".
+  full: RankedJob[];
+  partial: RankedJob[];
+}
+
+export function splitByMatch(rows: RankedJob[], matchedTerms: string[]): SplitJobs {
+  const isFull = (r: RankedJob) => distinctTerms(r.matched) === matchedTerms.length;
+  return { full: rows.filter(isFull), partial: rows.filter((r) => !isFull(r)) };
+}
+
 const distinctTerms = (matched: { term: string }[]) => new Set(matched.map((m) => m.term)).size;
 // Undated jobs sort last among equals (0 is older than any real date).
 const startTime = (iso: string | null) => (iso ? Date.parse(iso) : 0);
@@ -274,7 +287,8 @@ export function searchNote(
   unmatchedTerms: string[],
   count: number,
   truncatedAt: number | null,
-  capped: boolean
+  capped: boolean,
+  noFullMatch = false
 ): string | undefined {
   const advice = kind === "jobs" ? "a date, house number or customer name" : "the customer's name or street";
   if (terms.length === 0) {
@@ -292,6 +306,11 @@ export function searchNote(
     const opening = capped ? "None of the records checked mention" : "Nothing in Trinity's records mentions";
     parts.push(
       `${opening} ${quoted(unmatchedTerms)}. These ${kind} matched ${quoted(matchedTerms)}. Show them to the user, say which words matched, and ask whether these are what they meant before treating them as the answer.`
+    );
+  }
+  if (noFullMatch) {
+    parts.push(
+      `No single job matched all of ${quoted(matchedTerms)}; these matched only some of the words. Don't count them as matches. Show the user which words matched and ask what they meant.`
     );
   }
   if (truncatedAt !== null) {
