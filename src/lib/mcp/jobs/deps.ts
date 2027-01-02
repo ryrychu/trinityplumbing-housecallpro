@@ -8,6 +8,7 @@ import { getDashboardSnapshot, getScheduleDays } from "@/lib/dashboard/queries";
 import { findCustomerCandidates, findJobCandidates } from "./searchQueries";
 import { getFollowUpCustomers, listVisitHistory } from "./followUpQueries";
 import { loadEquipmentHistory } from "./equipmentQueries";
+import { getJobRecords } from "./jobRecordQueries";
 import { lookupTraffic } from "@/lib/analytics/monthly";
 import { parseEditors } from "@/lib/pricebook/edit/deps";
 import type { JobsDeps } from "./server";
@@ -18,6 +19,7 @@ export function liveJobsDeps(): JobsDeps {
     findJobCandidates,
     getCustomerDetail,
     getJobDetail,
+    getJobRecords,
     getScheduleDays,
     listOpenEstimates,
     listUnpaidInvoices: () => listUnpaidInvoices(),
