@@ -14,6 +14,8 @@ import {
   compatible,
   equipmentTypeIn,
   findRefs,
+  isReminder,
+  maybeReminder,
   mergeRefs,
   mentionsMaintenance,
   modelName,
@@ -52,6 +54,8 @@ export interface Booking {
   jobId: string;
   date: string | null; // null: waiting to be scheduled
   matches: "this unit" | "maybe this unit" | "other work";
+  reminder?: true; // only a note to call the customer: no visit is booked
+  unconfirmed?: true; // a "Schedule ..." job: a booked visit or only a reminder
 }
 
 interface Reason {
@@ -328,7 +332,12 @@ function unitsAt(place: Place, unplacedJobs: EquipmentJob[], now: Date): Unit[] 
     if (loose) {
       const ev: Evidence = { jobId: job.id, date, event: "maintenance", source: loose.source, text: loose.text };
       const active = units.filter((u) => !u.retired && typesCompatible(u.ref.type, loose.type));
-      if (loose.type && active.length === 1 && date && closed) {
+      if (loose.unsure) {
+        for (const u of active) {
+          u.evidence.push({ ...ev, event: "unclear" });
+          u.reasons.push({ date, text: `A job${date ? ` on ${date}` : ""} says "schedule", so it may have been the visit or only a reminder.` });
+        }
+      } else if (loose.type && active.length === 1 && date && closed) {
         active[0].lastMaintenance = date;
         active[0].evidence.push(ev);
       } else {
@@ -390,8 +399,15 @@ function bookingFor(job: EquipmentJob, u: Unit, all: Unit[]): Booking {
     return mentionsMaintenance(text) && !OTHER_MAINTENANCE.test(text);
   };
   if (!fits(u)) return { ...base, matches: "other work" };
+  const own = job.segments.filter((s) => !isWeak(s)).map((s) => s.text);
+  const visit = own.filter((t) => !isReminder(t) && !maybeReminder(t)).join("\n");
+  const call = own.some(isReminder);
+  if ((call || own.some(maybeReminder)) && findRefs(visit).length === 0 && !mentionsMaintenance(visit)) {
+    const matches = all.filter(fits).length === 1 ? "this unit" : "maybe this unit";
+    return { ...base, matches, ...(call ? { reminder: true } : { unconfirmed: true }) };
+  }
   // Only a note brings up maintenance, so it may not be what the visit is for.
-  const work = job.segments.filter((s) => !isWeak(s)).map((s) => s.text).join("\n");
+  const work = own.join("\n");
   if (refs.length === 0 && !equipmentTypeIn(text) && !mentionsMaintenance(work)) return { ...base, matches: "maybe this unit" };
   // "Navien maintenance" with two Naviens there: which one isn't known.
   return { ...base, matches: all.filter(fits).length === 1 ? "this unit" : "maybe this unit" };
@@ -429,9 +445,15 @@ export function assess(u: Unit, now: Date, dueWithinDays: number): Opportunity {
   if (!from) reasons.push("No installation or maintenance is on record, so there is no date to count from.");
   for (const r of u.reasons) if (r.date === null || from === null || r.date > from) reasons.push(r.text);
   for (const b of u.bookings) {
+    if (b.unconfirmed) {
+      reasons.push(`The job${b.date ? ` on ${b.date}` : " waiting to be scheduled"} says "schedule": check whether it is a booked visit or only a reminder.`);
+    }
+  }
+  const visits = u.bookings.filter((b) => !b.reminder && !b.unconfirmed);
+  for (const b of visits) {
     if (b.matches === "maybe this unit") reasons.push(`A booked job${b.date ? ` on ${b.date}` : ""} may cover this unit.`);
   }
-  const action: Action = u.bookings.some((b) => b.matches === "this unit")
+  const action: Action = visits.some((b) => b.matches === "this unit")
     ? "already_scheduled"
     : reasons.length > 0
       ? "insufficient_evidence"
