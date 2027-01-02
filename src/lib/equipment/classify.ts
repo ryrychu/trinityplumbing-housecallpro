@@ -44,7 +44,8 @@ export interface JobFacts {
   refs: RefFact[];
   // Maintenance wording that names no known equipment. type is null when it
   // doesn't even say what kind of equipment ("annual maintenance").
-  looseMaintenance: { type: EquipmentType | null; source: EvidenceSource; text: string } | null;
+  // unsure: a "Schedule ..." job, which may only have been a reminder.
+  looseMaintenance: { type: EquipmentType | null; source: EvidenceSource; text: string; unsure?: true } | null;
 }
 
 const PART =
@@ -97,9 +98,14 @@ const OTHER_WORK =
 
 // "Heating - Call to set up navien service": a job kept on the calendar so the
 // office rings the customer. It is neither a visit nor work done.
-const REMINDER = /^\s*(?:[\w &/]{1,30}\s-\s*)?(?:reminder\b|call(?:ing)?\s+(?:to|for|customer)\b|schedule\s)/i;
+const REMINDER = /^\s*(?:[\w &/]{1,30}\s-\s*)?(?:reminder\b|call(?:ing)?\s+(?:to|for|customer)\b)/i;
+// "Schedule navien service": Trinity uses it for reminders and for the visit
+// itself, so a person has to check which one it is.
+const SCHEDULE = /^\s*(?:[\w &/]{1,30}\s-\s*)?schedule\s/i;
 const REMINDER_MAX = 160; // longer text is a scope of work
 export const isReminder = (text: string) => text.length <= REMINDER_MAX && REMINDER.test(text);
+export const maybeReminder = (text: string) => text.length <= REMINDER_MAX && SCHEDULE.test(text);
+const UNSURE_WHY = 'says "schedule", so it may have been the visit or only a reminder';
 
 export function equipmentTypeIn(text: string): EquipmentType | null {
   if (/\bcombi(?:nation)?\b/i.test(text)) return "combi boiler";
@@ -298,6 +304,9 @@ export function classifySegment(seg: Segment): RefFact[] {
     if (isReminder(seg.text)) {
       event = "mention";
       why = undefined;
+    } else if (maybeReminder(seg.text) && event !== "repair" && (event !== "mention" || mentionsMaintenance(seg.text))) {
+      event = "unclear";
+      why = UNSURE_WHY;
     }
     // A note or a tag alone never proves work was done on this visit: it may
     // describe the past, or what someone plans to do.
@@ -397,10 +406,13 @@ export function analyzeJob(segments: Segment[]): JobFacts {
   let loose: JobFacts["looseMaintenance"] = null;
   for (const s of segments) {
     if (WEAK.includes(s.source) || findRefs(s.text).length > 0 || OTHER_BRANDS.test(s.text)) continue;
-    if (isReminder(s.text) || !saysMaintenanceDone(s.text)) continue;
+    const unsure = maybeReminder(s.text);
+    if (isReminder(s.text) || !(unsure ? mentionsMaintenance(s.text) : saysMaintenanceDone(s.text))) continue;
     const type = equipmentTypeIn(s.text);
     if (!type && OTHER_WORK.test(s.text)) continue;
-    if (!loose || (!loose.type && type)) loose = { type, source: s.source, text: s.text };
+    if (!loose || (loose.unsure && !unsure) || (!loose.type && type && !unsure === !loose.unsure)) {
+      loose = { type, source: s.source, text: s.text, ...(unsure && { unsure }) };
+    }
   }
 
   // The product on a line item and the work in the job's own words: "Navien
@@ -414,6 +426,7 @@ export function analyzeJob(segments: Segment[]): JobFacts {
           (s.source === "job type" || s.source === "job description") &&
           s.text !== only.text &&
           !isReminder(s.text) &&
+          !maybeReminder(s.text) &&
           findRefs(s.text).length === 0 &&
           !PART_RE.test(s.text) &&
           !PROPOSAL.test(s.text) &&
@@ -421,12 +434,17 @@ export function analyzeJob(segments: Segment[]): JobFacts {
           !OTHER_WORK.test(s.text) &&
           (INSTALL_VERB.test(s.text) || /\breplacement\b/i.test(s.text))
       );
-      if (work && !PROPOSAL.test(only.text) && !isReminder(only.text)) {
+      if (work && !PROPOSAL.test(only.text) && !isReminder(only.text) && !maybeReminder(only.text)) {
         only.event = "installation";
         only.text = `${only.text} (${work.source}: ${work.text})`;
       }
     }
-    if (loose && typesCompatible(loose.type, only.ref.type) && only.event !== "installation") {
+    if (loose?.unsure) {
+      if (typesCompatible(loose.type, only.ref.type)) {
+        if (only.event === "mention") Object.assign(only, { event: "unclear", why: UNSURE_WHY });
+        loose = null;
+      }
+    } else if (loose && typesCompatible(loose.type, only.ref.type) && only.event !== "installation") {
       only.event = "maintenance";
       only.why = undefined;
       only.text = `${loose.text} (${only.source}: ${only.text})`;

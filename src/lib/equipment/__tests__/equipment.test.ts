@@ -315,13 +315,11 @@ describe("reminders to call", () => {
   const ahead = (...texts: (string | Segment)[]) => job("2027-01-04", texts, { workStatus: "scheduled" });
   const WORDINGS = [
     "Heating - Call to set up navien service",
-    "Heating - Schedule navien service",
     "Call to schedule navien flush and service",
     "Call to schedule tankless flush",
     "call to set up navien flush",
     "Call to service navien",
     "Reminder call for navien flush",
-    "Schedule annual maintenance",
   ];
 
   it.each(WORDINGS)("isn't a booking: %s", (text) => {
@@ -348,6 +346,41 @@ describe("reminders to call", () => {
 
   it("doesn't hide a real booking beside it", () => {
     expect(run(install(), ahead("Call to set up navien service"), ahead("Navien maintenance"))[0].action).toBe("already_scheduled");
+  });
+
+  // "Schedule ..." jobs are sometimes the visit itself, so a person has to look.
+  const UNSURE = ["Heating - Schedule navien service", "Schedule navien service", "Schedule navien flush", "Schedule annual maintenance", "Schedule tankless flush"];
+
+  it.each(UNSURE)("asks for a check when the booked job may be either: %s", (text) => {
+    const [o] = run(install(), ahead(text));
+    expect([o.state, o.action]).toEqual(["overdue", "insufficient_evidence"]);
+    expect(o.reasons).toEqual(['The job on 2027-01-04 says "schedule": check whether it is a booked visit or only a reminder.']);
+    expect(o.unit.bookings).toMatchObject([{ date: "2027-01-04", unconfirmed: true }]);
+    expect(o.unit.bookings[0].reminder).toBeUndefined();
+  });
+
+  it.each(UNSURE)("asks for a check when a past job may be either: %s", (text) => {
+    for (const workStatus of ["complete unrated", "scheduled"]) {
+      const [o] = run(install(), job("2026-10-01", [text], { workStatus }));
+      expect([o.unit.lastMaintenance, o.state, o.action], workStatus).toEqual([null, "overdue", "insufficient_evidence"]);
+      expect(o.reasons).toHaveLength(1);
+      expect(o.reasons[0]).toContain("2026-10-01");
+    }
+  });
+
+  it.each(UNSURE)("counts the flush when it was done on the same job: %s", (text) => {
+    const [o] = run(install(), job("2026-10-01", [text, "Flush Navien tankless water heater"]));
+    expect([o.unit.lastMaintenance, o.state, o.action]).toEqual(["2026-10-01", "not_due", "review_for_outreach"]);
+  });
+
+  it("still counts a confirmed visit beside an unsure one", () => {
+    expect(run(install(), ahead("Schedule navien service"), ahead("Navien maintenance"))[0].action).toBe("already_scheduled");
+  });
+
+  it("stays a reminder when the job also says to call", () => {
+    const [o] = run(install(), ahead("Heating - Call to set up navien service", "Schedule navien service"));
+    expect(o.action).toBe("review_for_outreach");
+    expect(o.unit.bookings[0].reminder).toBe(true);
   });
 
   it("leaves service calls alone", () => {
