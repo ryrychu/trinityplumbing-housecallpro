@@ -14,6 +14,7 @@ import {
   compatible,
   equipmentTypeIn,
   findRefs,
+  isReminder,
   mergeRefs,
   mentionsMaintenance,
   modelName,
@@ -52,6 +53,7 @@ export interface Booking {
   jobId: string;
   date: string | null; // null: waiting to be scheduled
   matches: "this unit" | "maybe this unit" | "other work";
+  reminder?: true; // only a note to call the customer: no visit is booked
 }
 
 interface Reason {
@@ -390,8 +392,13 @@ function bookingFor(job: EquipmentJob, u: Unit, all: Unit[]): Booking {
     return mentionsMaintenance(text) && !OTHER_MAINTENANCE.test(text);
   };
   if (!fits(u)) return { ...base, matches: "other work" };
+  const own = job.segments.filter((s) => !isWeak(s)).map((s) => s.text);
+  const visit = own.filter((t) => !isReminder(t)).join("\n");
+  if (own.some(isReminder) && findRefs(visit).length === 0 && !mentionsMaintenance(visit)) {
+    return { ...base, matches: all.filter(fits).length === 1 ? "this unit" : "maybe this unit", reminder: true };
+  }
   // Only a note brings up maintenance, so it may not be what the visit is for.
-  const work = job.segments.filter((s) => !isWeak(s)).map((s) => s.text).join("\n");
+  const work = own.join("\n");
   if (refs.length === 0 && !equipmentTypeIn(text) && !mentionsMaintenance(work)) return { ...base, matches: "maybe this unit" };
   // "Navien maintenance" with two Naviens there: which one isn't known.
   return { ...base, matches: all.filter(fits).length === 1 ? "this unit" : "maybe this unit" };
@@ -428,10 +435,11 @@ export function assess(u: Unit, now: Date, dueWithinDays: number): Opportunity {
   if (!modelName(u.ref)) reasons.push("The records don't give a model.");
   if (!from) reasons.push("No installation or maintenance is on record, so there is no date to count from.");
   for (const r of u.reasons) if (r.date === null || from === null || r.date > from) reasons.push(r.text);
-  for (const b of u.bookings) {
+  const visits = u.bookings.filter((b) => !b.reminder);
+  for (const b of visits) {
     if (b.matches === "maybe this unit") reasons.push(`A booked job${b.date ? ` on ${b.date}` : ""} may cover this unit.`);
   }
-  const action: Action = u.bookings.some((b) => b.matches === "this unit")
+  const action: Action = visits.some((b) => b.matches === "this unit")
     ? "already_scheduled"
     : reasons.length > 0
       ? "insufficient_evidence"

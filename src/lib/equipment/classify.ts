@@ -95,6 +95,12 @@ const VAGUE_SERVICE = /\bservic(?:e|ed|ing)\b(?!\s*(?:call|fee|charge|valves?|ar
 const OTHER_WORK =
   /\b(?:drains?|sewer|septic|toilets?|softener|sump|a\/?c|air\s+condition\w*|furnace|hvac|heat\s+pump|main\s+line|catch\s+basin|grease|well|filtration|sprinkler|irrigation|backflow)\b/i;
 
+// "Heating - Call to set up navien service": a job kept on the calendar so the
+// office rings the customer. It is neither a visit nor work done.
+const REMINDER = /^\s*(?:[\w &/]{1,30}\s-\s*)?(?:reminder\b|call(?:ing)?\s+(?:to|for|customer)\b|schedule\s)/i;
+const REMINDER_MAX = 160; // longer text is a scope of work
+export const isReminder = (text: string) => text.length <= REMINDER_MAX && REMINDER.test(text);
+
 export function equipmentTypeIn(text: string): EquipmentType | null {
   if (/\bcombi(?:nation)?\b/i.test(text)) return "combi boiler";
   const boiler = /\bboilers?\b/i.test(text);
@@ -289,6 +295,10 @@ export function classifySegment(seg: Segment): RefFact[] {
   const refs = findRefs(seg.text);
   return refs.map((r, i) => {
     let { event, why } = eventFor(seg.text, refs, i);
+    if (isReminder(seg.text)) {
+      event = "mention";
+      why = undefined;
+    }
     // A note or a tag alone never proves work was done on this visit: it may
     // describe the past, or what someone plans to do.
     if (WEAK.includes(seg.source) && event !== "mention" && event !== "repair") {
@@ -387,7 +397,7 @@ export function analyzeJob(segments: Segment[]): JobFacts {
   let loose: JobFacts["looseMaintenance"] = null;
   for (const s of segments) {
     if (WEAK.includes(s.source) || findRefs(s.text).length > 0 || OTHER_BRANDS.test(s.text)) continue;
-    if (!saysMaintenanceDone(s.text)) continue;
+    if (isReminder(s.text) || !saysMaintenanceDone(s.text)) continue;
     const type = equipmentTypeIn(s.text);
     if (!type && OTHER_WORK.test(s.text)) continue;
     if (!loose || (!loose.type && type)) loose = { type, source: s.source, text: s.text };
@@ -403,6 +413,7 @@ export function analyzeJob(segments: Segment[]): JobFacts {
         (s) =>
           (s.source === "job type" || s.source === "job description") &&
           s.text !== only.text &&
+          !isReminder(s.text) &&
           findRefs(s.text).length === 0 &&
           !PART_RE.test(s.text) &&
           !PROPOSAL.test(s.text) &&
@@ -410,7 +421,7 @@ export function analyzeJob(segments: Segment[]): JobFacts {
           !OTHER_WORK.test(s.text) &&
           (INSTALL_VERB.test(s.text) || /\breplacement\b/i.test(s.text))
       );
-      if (work && !PROPOSAL.test(only.text)) {
+      if (work && !PROPOSAL.test(only.text) && !isReminder(only.text)) {
         only.event = "installation";
         only.text = `${only.text} (${work.source}: ${work.text})`;
       }
